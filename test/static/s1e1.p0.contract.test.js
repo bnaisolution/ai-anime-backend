@@ -77,6 +77,10 @@ test('backend blocks production success without media and bounds LLM batch dispa
   assert.match(gateway, /mapWithConcurrency/);
   assert.match(gateway, /QUOTA_DEFERRED/);
   assert.match(gateway, /response\.status === 413/);
+  assert.match(gateway, /resolveLlmBatchPolicy/);
+  assert.match(gateway, /llmBackoffDelayMs/);
+  assert.match(gateway, /response\.status === 429 \|\| response\.status === 503/);
+  assert.match(gateway, /policy\.interActDelayMs/);
   assert.match(gateway, /finish_reason/);
 });
 
@@ -86,6 +90,9 @@ test('WF-02 Stage-1 uses act-wise batching with explicit output budget', () => {
   const stage1a = node(wf, 'Stage 1A: Groq Outline & Script Writer');
   const stage1b = node(wf, 'Stage 1B: Gemini Fallback Script Writer');
   assert.match(context.parameters.jsCode, /batch_mode: 'acts'/);
+  assert.match(context.parameters.jsCode, /batch_policy: stage1BatchPolicy/);
+  assert.match(context.parameters.jsCode, /inter_act_delay_ms: 5000/);
+  assert.match(context.parameters.jsCode, /max_attempts: 5/);
   assert.match(context.parameters.jsCode, /max_tokens: 4096/);
   assert.match(context.parameters.jsCode, /stage1Batch/);
   assert.match(context.parameters.jsCode, /stage1FallbackBatch/);
@@ -93,6 +100,22 @@ test('WF-02 Stage-1 uses act-wise batching with explicit output budget', () => {
   assert.match(context.parameters.jsCode, /__wordsPerActLow/);
   assert.equal(stage1a.parameters.options.timeout, 600000);
   assert.equal(stage1b.parameters.options.timeout, 600000);
+  const repairBuilder = node(wf, 'Stage 1C Repair Request Builder');
+  const repairHttp = node(wf, 'Stage 1C: Expand Short Acts');
+  assert.match(repairBuilder.parameters.jsCode, /llm_stage1_repair_request_body/);
+  assert.match(repairBuilder.parameters.jsCode, /batch_mode: 'acts'/);
+  assert.match(repairBuilder.parameters.jsCode, /inter_act_delay_ms: 5000/);
+  assert.match(repairHttp.parameters.jsonBody, /llm_stage1_repair_request_body/);
+  assert.equal(repairHttp.parameters.options.timeout, 600000);
+  const restoreBeats = node(wf, 'Stage 1C Restore Beats');
+  assert.match(restoreBeats.parameters.jsCode, /originalActs\[index\]\?\.beat_orders/);
+  assert.match(restoreBeats.parameters.jsCode, /STAGE1_REPAIR_BEAT_RESTORE_FAILED/);
+  const parser = node(wf, 'Stage 1 Parser & Stage 2 Prompt Builder');
+  assert.match(parser.parameters.jsCode, /Use 90-100% of this per-scene dialogue budget/);
+  const dialogueExpander = node(wf, 'Stage 2 Dialogue Budget Expander');
+  assert.match(dialogueExpander.parameters.jsCode, /dialogue_word_budget/);
+  assert.match(dialogueExpander.parameters.jsCode, /voice_text/);
+  assert.match(dialogueExpander.parameters.jsCode, /STAGE2_RUNTIME_NORMALIZE_FAILED/);
 });
 
 test('P0 migration and rollback exist', () => {

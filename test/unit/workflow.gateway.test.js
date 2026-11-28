@@ -7,7 +7,7 @@ const H = require('../helpers/env');
 const { buildScopedDbRequest } = H.dist('modules/anime/internal/workflowGateway.db.js');
 const { buildProviderRequest } = H.dist('modules/anime/internal/workflowGateway.llm.js');
 const { verifyGatewayHeaders, clearGatewayNonceCacheForTests } = H.dist('modules/anime/internal/workflowGateway.auth.js');
-const { mergeActBatch } = H.dist('modules/anime/internal/workflowGateway.routes.js');
+const { mergeActBatch, resolveLlmBatchPolicy, llmBackoffDelayMs } = H.dist('modules/anime/internal/workflowGateway.routes.js');
 
 const PROJECT_ID = '11111111-1111-4111-8111-111111111111';
 const OTHER_PROJECT_ID = '22222222-2222-4222-8222-222222222222';
@@ -109,4 +109,23 @@ test('act batch merges act scripts and globally renumbers grounded beats', () =>
 test('act batch fails closed on an empty act or missing beats', () => {
   assert.throws(() => mergeActBatch([{ act_text: '', beats: [{ beat_order: 1 }] }]), /empty act/);
   assert.throws(() => mergeActBatch([{ act_text: 'ACT', beats: [] }]), /no beats/);
+});
+
+test('act batch policy is sequential with spacing and bounded exponential backoff', () => {
+  const policy = resolveLlmBatchPolicy('acts', {
+    concurrency: 8,
+    inter_act_delay_ms: 7000,
+    max_attempts: 4,
+    backoff_base_ms: 1500,
+    backoff_max_ms: 9000,
+  });
+  assert.equal(policy.concurrency, 1);
+  assert.equal(policy.interActDelayMs, 7000);
+  assert.equal(policy.maxAttempts, 4);
+  assert.equal(llmBackoffDelayMs(1, 1500, 9000), 1500);
+  assert.equal(llmBackoffDelayMs(2, 1500, 9000), 3000);
+  assert.equal(llmBackoffDelayMs(3, 1500, 9000), 6000);
+  assert.equal(llmBackoffDelayMs(4, 1500, 9000), 9000);
+  assert.equal(resolveLlmBatchPolicy('acts').concurrency, 1);
+  assert.ok(resolveLlmBatchPolicy('acts').interActDelayMs > 0);
 });

@@ -151,7 +151,54 @@ async function executeSystemRequest(scoped: ReturnType<typeof buildScopedDbReque
   return { status: 201, contentType: null, text: '', body: null };
 }
 
-async function mapWithConcurrency<T, R>(items: T[], limit: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
+function sleep(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+interface LlmBatchPolicy {
+  concurrency: number;
+  interActDelayMs: number;
+  maxAttempts: number;
+  backoffBaseMs: number;
+  backoffMaxMs: number;
+}
+
+const BATCH_POLICY_DEFAULTS: Record<'acts' | 'scenes', LlmBatchPolicy> = {
+  acts: { concurrency: 1, interActDelayMs: 5000, maxAttempts: 5, backoffBaseMs: 2000, backoffMaxMs: 30000 },
+  scenes: { concurrency: 2, interActDelayMs: 0, maxAttempts: 3, backoffBaseMs: 1000, backoffMaxMs: 10000 },
+};
+
+function boundedInt(value: unknown, min: number, max: number, fallback: number): number {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(parsed)));
+}
+
+export function resolveLlmBatchPolicy(batchMode: string, policy?: any): LlmBatchPolicy {
+  const mode: 'acts' | 'scenes' = String(batchMode || '').toLowerCase() === 'acts' ? 'acts' : 'scenes';
+  const defaults = BATCH_POLICY_DEFAULTS[mode];
+  const source = policy && typeof policy === 'object' ? policy : {};
+  const retry = source.retry && typeof source.retry === 'object' ? source.retry : {};
+  return {
+    concurrency: boundedInt(source.concurrency, 1, mode === 'acts' ? 1 : 4, defaults.concurrency),
+    interActDelayMs: boundedInt(source.inter_act_delay_ms, 0, 60000, defaults.interActDelayMs),
+    maxAttempts: boundedInt(source.max_attempts ?? retry.max_attempts, 1, 6, defaults.maxAttempts),
+    backoffBaseMs: boundedInt(source.backoff_base_ms ?? retry.base_ms, 250, 10000, defaults.backoffBaseMs),
+    backoffMaxMs: boundedInt(source.backoff_max_ms ?? retry.max_ms, 1000, 120000, defaults.backoffMaxMs),
+  };
+}
+
+export function llmBackoffDelayMs(attempt: number, baseMs: number, maxMs: number): number {
+  return Math.min(maxMs, baseMs * Math.pow(2, Math.max(0, attempt - 1)));
+}
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+  delayMs = 0,
+): Promise<R[]> {
   const results = new Array<R>(items.length);
   let cursor = 0;
   const workers = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
@@ -160,6 +207,7 @@ async function mapWithConcurrency<T, R>(items: T[], limit: number, fn: (item: T,
       cursor += 1;
       if (index >= items.length) return;
       results[index] = await fn(items[index], index);
+      if (delayMs > 0 && index < items.length - 1) await sleep(delayMs);
     }
   });
   await Promise.all(workers);
@@ -253,8 +301,8 @@ export async function registerAnimeWorkflowGatewayRoutes(app: FastifyInstance): 
         throw new AnimeError({ code: AnimeErrorCode.OUTPUT_INVALID, message: 'LLM batch exceeds the supported limit.' });
       }
       const batchMode = String(body.batch_mode || 'scenes').toLowerCase();
-      const concurrency = batchMode === 'acts' ? 1 : 2;
-      const parsedResponses: any[] = await mapWithConcurrency(batch, concurrency, async (item: any, index: number) => {
+      const policy = resolveLlmBatchPolicy(batchMode, body.batch_policy);
+      const parsedResponses: any[] = await mapWithConcurrency(batch, policy.concurrency, async (item: any, index: number) => {
         const providerName = String(item.provider || body.provider || '').toLowerCase();
         const providerRequest = buildProviderRequest({
           provider: providerName,
@@ -267,29 +315,74 @@ export async function registerAnimeWorkflowGatewayRoutes(app: FastifyInstance): 
           ? messages.map((message: any) => String(message?.content || '')).join('\n')
           : JSON.stringify(item.body || {});
         const maxTokens = Number(item.body?.max_tokens || item.body?.generationConfig?.maxOutputTokens || 512);
-        if (!reserveTokenBudget(estimateTokens(inputText) + Math.min(maxTokens, 2048))) {
-          throw new AnimeError({ code: AnimeErrorCode.QUOTA_DEFERRED, message: 'LLM token budget exceeded.', httpStatus: 429, retryable: true });
-        }
-        const response = await fetch(providerRequest.url, {
-          method: 'POST',
-          headers: providerRequest.headers,
-          body: JSON.stringify(item.body),
-        });
-        const text = await response.text();
-        if (!response.ok) {
+        const budgetTokens = estimateTokens(inputText) + Math.min(maxTokens, 2048);
+        let reserved = false;
+        let providerText = '';
+        let completed = false;
+
+        for (let attempt = 1; attempt <= policy.maxAttempts; attempt += 1) {
+          if (!reserved) {
+            if (!reserveTokenBudget(budgetTokens)) {
+              incrementCounter('anime_llm_gateway_failures_total', { status: 429, reason: 'LOCAL_BUDGET' });
+              if (attempt < policy.maxAttempts) {
+                await sleep(llmBackoffDelayMs(attempt, policy.backoffBaseMs, policy.backoffMaxMs));
+                continue;
+              }
+              throw new AnimeError({ code: AnimeErrorCode.QUOTA_DEFERRED, message: `LLM batch item ${index + 1} token budget exceeded.`, httpStatus: 429, retryable: true });
+            }
+            reserved = true;
+          }
+
+          let response: Response;
+          try {
+            response = await fetch(providerRequest.url, {
+              method: 'POST',
+              headers: providerRequest.headers,
+              body: JSON.stringify(item.body),
+            });
+          } catch {
+            incrementCounter('anime_llm_gateway_failures_total', { status: 503, reason: 'NETWORK' });
+            if (attempt < policy.maxAttempts) {
+              await sleep(llmBackoffDelayMs(attempt, policy.backoffBaseMs, policy.backoffMaxMs));
+              continue;
+            }
+            throw new AnimeError({ code: AnimeErrorCode.PROVIDER_UNAVAILABLE, message: `LLM batch item ${index + 1} provider request failed.`, httpStatus: 503, retryable: true });
+          }
+
+          providerText = await response.text();
           if (response.status === 413) {
             incrementCounter('anime_llm_gateway_failures_total', { status: 413, reason: 'INPUT_TOO_LARGE' });
             throw new AnimeError({ code: AnimeErrorCode.OUTPUT_INVALID, message: `LLM batch item ${index + 1} exceeded provider token limit.`, httpStatus: 413, retryable: false });
           }
-          if (response.status === 429) {
-            incrementCounter('anime_llm_gateway_failures_total', { status: 429, reason: 'QUOTA_DEFERRED' });
-            throw new AnimeError({ code: AnimeErrorCode.QUOTA_DEFERRED, message: `LLM batch item ${index + 1} was rate limited.`, httpStatus: 429, retryable: true });
+          if (response.status === 429 || response.status === 503) {
+            incrementCounter('anime_llm_gateway_failures_total', {
+              status: response.status,
+              reason: response.status === 429 ? 'QUOTA_DEFERRED' : 'PROVIDER_UNAVAILABLE',
+            });
+            if (attempt < policy.maxAttempts) {
+              await sleep(llmBackoffDelayMs(attempt, policy.backoffBaseMs, policy.backoffMaxMs));
+              continue;
+            }
+            if (response.status === 429) {
+              throw new AnimeError({ code: AnimeErrorCode.QUOTA_DEFERRED, message: `LLM batch item ${index + 1} was rate limited.`, httpStatus: 429, retryable: true });
+            }
+            throw new AnimeError({ code: AnimeErrorCode.PROVIDER_UNAVAILABLE, message: `LLM batch item ${index + 1} failed with status 503.`, httpStatus: 503, retryable: true });
           }
-          throw new AnimeError({ code: AnimeErrorCode.PROVIDER_UNAVAILABLE, message: `LLM batch item ${index + 1} failed with status ${response.status}.`, httpStatus: 503, retryable: true });
+          if (!response.ok) {
+            incrementCounter('anime_llm_gateway_failures_total', { status: response.status, reason: 'PROVIDER_ERROR' });
+            throw new AnimeError({ code: AnimeErrorCode.PROVIDER_UNAVAILABLE, message: `LLM batch item ${index + 1} failed with status ${response.status}.`, httpStatus: response.status, retryable: response.status >= 500 });
+          }
+          completed = true;
+          break;
         }
+
+        if (!completed) {
+          throw new AnimeError({ code: AnimeErrorCode.PROVIDER_UNAVAILABLE, message: `LLM batch item ${index + 1} did not complete.`, httpStatus: 503, retryable: true });
+        }
+
         let providerJson: any;
         try {
-          providerJson = JSON.parse(text);
+          providerJson = JSON.parse(providerText);
         } catch {
           throw new AnimeError({ code: AnimeErrorCode.OUTPUT_INVALID, message: `LLM batch item ${index + 1} returned invalid JSON.` });
         }
@@ -306,7 +399,7 @@ export async function registerAnimeWorkflowGatewayRoutes(app: FastifyInstance): 
         } catch {
           throw new AnimeError({ code: AnimeErrorCode.OUTPUT_INVALID, message: `LLM batch item ${index + 1} content is not valid JSON.` });
         }
-      });
+      }, policy.interActDelayMs);
       if (batchMode === 'acts') {
         const combined = mergeActBatch(parsedResponses);
         reply.status(200).header('content-type', 'application/json; charset=utf-8');
