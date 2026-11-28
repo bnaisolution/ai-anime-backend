@@ -82,6 +82,8 @@ test('backend blocks production success without media and bounds LLM batch dispa
   assert.match(gateway, /response\.status === 429 \|\| response\.status === 503/);
   assert.match(gateway, /policy\.interActDelayMs/);
   assert.match(gateway, /finish_reason/);
+  assert.match(gateway, /x-ratelimit-reset-tokens/);
+  assert.match(gateway, /parseRateLimitResetMs/);
 });
 
 test('WF-02 Stage-1 uses act-wise batching with explicit output budget', () => {
@@ -93,9 +95,11 @@ test('WF-02 Stage-1 uses act-wise batching with explicit output budget', () => {
   assert.match(context.parameters.jsCode, /batch_policy: stage1BatchPolicy/);
   assert.match(context.parameters.jsCode, /inter_act_delay_ms: 5000/);
   assert.match(context.parameters.jsCode, /max_attempts: 5/);
-  assert.match(context.parameters.jsCode, /max_tokens: 4096/);
+  assert.match(context.parameters.jsCode, /max_tokens: 8192/);
   assert.match(context.parameters.jsCode, /stage1Batch/);
   assert.match(context.parameters.jsCode, /stage1FallbackBatch/);
+  assert.doesNotMatch(context.parameters.jsCode, /max_tokens: 8192, response_format: \{ type: 'json_object' \}, messages: \[ \{ role: 'system', content: stage1SystemFor/);
+  assert.match(context.parameters.jsCode, /JSON\.stringify\(seriesConfig\)\.slice\(0, 1600\)/);
   assert.match(context.parameters.jsCode, /__beatsPerActLow/);
   assert.match(context.parameters.jsCode, /__wordsPerActLow/);
   assert.equal(stage1a.parameters.options.timeout, 600000);
@@ -112,6 +116,11 @@ test('WF-02 Stage-1 uses act-wise batching with explicit output budget', () => {
   assert.match(restoreBeats.parameters.jsCode, /STAGE1_REPAIR_BEAT_RESTORE_FAILED/);
   const parser = node(wf, 'Stage 1 Parser & Stage 2 Prompt Builder');
   assert.match(parser.parameters.jsCode, /Every speaking voice_text must be 40-55 words and unique/);
+  assert.ok(!wf.nodes.some((item) => item.name === 'Stage 2A: Groq Section 14A Scene Router'));
+  assert.ok(!wf.nodes.some((item) => item.name === 'If Stage 2 Groq Failed'));
+  const stage2 = node(wf, 'Stage 2: Gemini Scene Router');
+  assert.match(stage2.parameters.jsonBody, /llm_stage2_request_body/);
+  assert.ok(!parser.parameters.jsCode.slice(parser.parameters.jsCode.indexOf('const __stage2Messages')).includes("provider: 'groq'"));
   const enrichBuilder = node(wf, 'Stage 2 Enrich Request Builder');
   const enrichHttp = node(wf, 'Stage 2 Dialogue Enrichment');
   assert.match(enrichBuilder.parameters.jsCode, /batch_mode: 'scenes_merge'/);

@@ -7,7 +7,7 @@ const H = require('../helpers/env');
 const { buildScopedDbRequest } = H.dist('modules/anime/internal/workflowGateway.db.js');
 const { buildProviderRequest } = H.dist('modules/anime/internal/workflowGateway.llm.js');
 const { verifyGatewayHeaders, clearGatewayNonceCacheForTests } = H.dist('modules/anime/internal/workflowGateway.auth.js');
-const { mergeActBatch, mergeScenesBatch, resolveLlmBatchPolicy, llmBackoffDelayMs } = H.dist('modules/anime/internal/workflowGateway.routes.js');
+const { mergeActBatch, mergeScenesBatch, resolveLlmBatchPolicy, llmBackoffDelayMs, parseRateLimitResetMs } = H.dist('modules/anime/internal/workflowGateway.routes.js');
 
 const PROJECT_ID = '11111111-1111-4111-8111-111111111111';
 const OTHER_PROJECT_ID = '22222222-2222-4222-8222-222222222222';
@@ -129,6 +129,14 @@ test('act batch policy is sequential with spacing and bounded exponential backof
   assert.equal(resolveLlmBatchPolicy('acts').concurrency, 1);
   assert.ok(resolveLlmBatchPolicy('acts').interActDelayMs > 0);
   assert.equal(resolveLlmBatchPolicy('scenes_merge').concurrency, 2);
+});
+
+test('Groq token reset headers pace the next batch request', () => {
+  assert.equal(parseRateLimitResetMs('31.98s'), 31980);
+  assert.equal(parseRateLimitResetMs('500ms'), 500);
+  assert.equal(parseRateLimitResetMs('1m'), 60000);
+  assert.equal(parseRateLimitResetMs(''), 0);
+  assert.equal(parseRateLimitResetMs('bogus'), 0);
 });
 
 test('scene merge replaces only enriched scenes and preserves base order', () => {

@@ -193,6 +193,18 @@ export function llmBackoffDelayMs(attempt: number, baseMs: number, maxMs: number
   return Math.min(maxMs, baseMs * Math.pow(2, Math.max(0, attempt - 1)));
 }
 
+export function parseRateLimitResetMs(value: string | null): number {
+  const raw = String(value || '').trim().toLowerCase();
+  if (!raw) return 0;
+  const match = raw.match(/^([0-9]+(?:\.[0-9]+)?)\s*(ms|s|sec|seconds|m|min|minutes)?$/);
+  if (!match) return 0;
+  const amount = Number(match[1]);
+  const unit = match[2] || 's';
+  if (!Number.isFinite(amount) || amount < 0) return 0;
+  const factor = unit.startsWith('ms') ? 1 : unit.startsWith('m') ? 60000 : 1000;
+  return Math.max(0, Math.min(120000, Math.ceil(amount * factor)));
+}
+
 async function mapWithConcurrency<T, R>(
   items: T[],
   limit: number,
@@ -326,6 +338,7 @@ export async function registerAnimeWorkflowGatewayRoutes(app: FastifyInstance): 
       }
       const batchMode = String(body.batch_mode || 'scenes').toLowerCase();
       const policy = resolveLlmBatchPolicy(batchMode, body.batch_policy);
+      let nextGroqRequestAt = 0;
       const parsedResponses: any[] = await mapWithConcurrency(batch, policy.concurrency, async (item: any, index: number) => {
         const providerName = String(item.provider || body.provider || '').toLowerCase();
         const providerRequest = buildProviderRequest({
@@ -358,6 +371,9 @@ export async function registerAnimeWorkflowGatewayRoutes(app: FastifyInstance): 
           }
 
           let response: Response;
+          if (providerName === 'groq' && nextGroqRequestAt > Date.now()) {
+            await sleep(nextGroqRequestAt - Date.now());
+          }
           try {
             response = await fetch(providerRequest.url, {
               method: 'POST',
@@ -374,6 +390,12 @@ export async function registerAnimeWorkflowGatewayRoutes(app: FastifyInstance): 
           }
 
           providerText = await response.text();
+          if (providerName === 'groq') {
+            const resetDelayMs = parseRateLimitResetMs(response.headers.get('x-ratelimit-reset-tokens'));
+            if (resetDelayMs > 0) {
+              nextGroqRequestAt = Math.max(nextGroqRequestAt, Date.now() + resetDelayMs + 250);
+            }
+          }
           if (response.status === 413) {
             incrementCounter('anime_llm_gateway_failures_total', { status: 413, reason: 'INPUT_TOO_LARGE' });
             throw new AnimeError({ code: AnimeErrorCode.OUTPUT_INVALID, message: `LLM batch item ${index + 1} exceeded provider token limit.`, httpStatus: 413, retryable: false });
@@ -384,7 +406,8 @@ export async function registerAnimeWorkflowGatewayRoutes(app: FastifyInstance): 
               reason: response.status === 429 ? 'QUOTA_DEFERRED' : 'PROVIDER_UNAVAILABLE',
             });
             if (attempt < policy.maxAttempts) {
-              await sleep(llmBackoffDelayMs(attempt, policy.backoffBaseMs, policy.backoffMaxMs));
+              const resetWaitMs = Math.max(0, nextGroqRequestAt - Date.now());
+              await sleep(Math.max(llmBackoffDelayMs(attempt, policy.backoffBaseMs, policy.backoffMaxMs), resetWaitMs));
               continue;
             }
             if (response.status === 429) {
