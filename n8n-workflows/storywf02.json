@@ -1054,7 +1054,7 @@
       "typeVersion": 2,
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "const __getNodeJson = (n) => { try { if ($(n).item) return $(n).item.json || {}; const a = $(n).all(); return (a && a[0]) ? (a[0].json || {}) : {}; } catch (e) { return {}; } };\nconst parseContent = (response) => {\n  const raw = response?.choices?.[0]?.message?.content;\n  return JSON.parse(String(raw || '').replace(/^```json\\s*/i, '').replace(/```\\s*$/i, '').trim());\n};\nconst wordCount = (text) => (String(text || '').match(/\\S+/g) || []).length;\nconst ctx = __getNodeJson('Context Assembly & Prompt Constructor');\nconst scenesResponse = $input.item.json;\nconst payload = parseContent(scenesResponse);\nconst scenes = Array.isArray(payload.scenes) ? payload.scenes : [];\nif (!scenes.length) throw new Error('STAGE2_ENRICH_NO_SCENES');\nconst wps = Number(ctx.runtime_contract?.dialogue_wps || 2.2);\nconst budget = Number(ctx.runtime_contract?.dialogue_word_budget || 3960);\nconst targetRuntimeSec = Number(ctx.runtime_contract?.target_duration_sec || ctx.series_config?.target_duration_sec || 1800);\nconst sceneCount = scenes.length;\nconst currentRuntimeSec = scenes.reduce((sum, scene) => sum + Math.max(4, Math.min(30, Number(scene.duration_sec || 4))), 0);\nconst runtimeDelta = Math.round(targetRuntimeSec - currentRuntimeSec);\nconst shortScenes = scenes.filter((scene) => {\n  const voice = String(scene.voice_text || '').trim();\n  if (!voice) return false;\n  const durationSec = Math.max(4, Math.min(30, Number(scene.duration_sec || 4)));\n  const expectedWords = Math.max(8, Math.round(durationSec * wps));\n  return wordCount(voice) < Math.round(expectedWords * 0.9);\n});\nif (!shortScenes.length) throw new Error('STAGE2_ENRICH_NO_SHORT_SCENES');\nconst chunkSize = 7;\nconst chunks = [];\nfor (let i = 0; i < shortScenes.length; i += chunkSize) chunks.push(shortScenes.slice(i, i + chunkSize));\nlet deltaConsumed = 0;\nconst batch = chunks.map((chunk, chunkIndex) => {\n  const isLast = chunkIndex === chunks.length - 1;\n  const runtimeShare = isLast ? runtimeDelta - deltaConsumed : Math.round((runtimeDelta * chunk.length) / shortScenes.length);\n  deltaConsumed += runtimeShare;\n  const chunkRuntimeSec = chunk.reduce((sum, scene) => sum + Math.max(4, Math.min(30, Number(scene.duration_sec || 4))), 0) + runtimeShare;\n  const chunkDialogueTarget = Math.round((budget * chunk.length) / sceneCount);\n  const sceneSummaries = chunk.map((scene) => ({\n    scene_order: scene.scene_order,\n    beat_order: scene.beat_order,\n    location_code: scene.location_code,\n    visual_prompt: scene.visual_prompt,\n    action_summary: scene.action_summary,\n    dialogue_speaker_id: scene.dialogue_speaker_id,\n    voice_id: scene.voice_id,\n    voice_text: scene.voice_text,\n    emotion: scene.emotion,\n    duration_sec: scene.duration_sec,\n    mouth_visible: scene.mouth_visible,\n  }));\n  const system = 'You are the Stage-2 Dialogue Enrichment Editor (WF-02). Return STRICT JSON only: {\"scenes\": [...]}. Rewrite ONLY the supplied short scenes. Every speaking voice_text must be 40-55 natural ' + (ctx.language_name || 'Hindi') + ' words, unique in content, matching action_summary and emotion. This chunk total dialogue target is ' + chunkDialogueTarget + ' words (+/-10%). Keep every duration_sec between 4 and 30; this chunk duration_sec values must sum to ' + chunkRuntimeSec + ' seconds (+/-2) by naturally lengthening or shortening scene durations. Preserve scene_order and all non-dialogue fields. Do not copy, recycle, or repeat lines across scenes. Do not invent new canon.';\n  const user = JSON.stringify({ chunk: chunkIndex + 1, chunk_size: chunk.length, target_chunk_runtime_sec: chunkRuntimeSec, target_chunk_dialogue_words: chunkDialogueTarget, scenes: sceneSummaries });\n  return {\n    provider: 'gemini',\n    path: '/v1beta/openai/chat/completions',\n    body: { model: $env.LLM_FALLBACK_MODEL || 'models/gemini-2.0-flash', temperature: 0.25, max_tokens: 8192, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] },\n    command_id: ctx.command_id || ctx.sessionId,\n    project_id: ctx.project_id\n  };\n});\nconst policy = { concurrency: 1, inter_act_delay_ms: 4000, max_attempts: 5, backoff_base_ms: 2000, backoff_max_ms: 30000 };\nreturn { json: { ...scenesResponse, llm_stage2_enrich_request_body: { batch, base_scenes: scenes, batch_mode: 'scenes_merge', batch_policy: policy, command_id: ctx.command_id || ctx.sessionId, project_id: ctx.project_id } } };"
+        "jsCode": "const __getNodeJson = (n) => { try { if ($(n).item) return $(n).item.json || {}; const a = $(n).all(); return (a && a[0]) ? (a[0].json || {}) : {}; } catch (e) { return {}; } };\nconst parseContent = (response) => {\n  const raw = response?.choices?.[0]?.message?.content;\n  return JSON.parse(String(raw || '').replace(/^```json\\s*/i, '').replace(/```\\s*$/i, '').trim());\n};\nconst wordCount = (text) => (String(text || '').match(/\\S+/g) || []).length;\nconst ctx = __getNodeJson('Context Assembly & Prompt Constructor');\nconst scenesResponse = $input.item.json;\nconst payload = parseContent(scenesResponse);\nconst scenes = Array.isArray(payload.scenes) ? payload.scenes : [];\nif (!scenes.length) throw new Error('STAGE2_ENRICH_NO_SCENES');\nconst wps = Number(ctx.runtime_contract?.dialogue_wps || 2.2);\nconst budget = Number(ctx.runtime_contract?.dialogue_word_budget || 3960);\nconst targetRuntimeSec = Number(ctx.runtime_contract?.target_duration_sec || ctx.series_config?.target_duration_sec || 1800);\nconst sceneCount = scenes.length;\nconst currentRuntimeSec = scenes.reduce((sum, scene) => sum + Math.max(4, Math.min(30, Number(scene.duration_sec || 4))), 0);\nconst runtimeDelta = Math.round(targetRuntimeSec - currentRuntimeSec);\nconst shortScenes = scenes.filter((scene) => {\n  const voice = String(scene.voice_text || '').trim();\n  if (!voice) return false;\n  const durationSec = Math.max(4, Math.min(30, Number(scene.duration_sec || 4)));\n  const expectedWords = Math.max(8, Math.round(durationSec * wps));\n  return wordCount(voice) < Math.round(expectedWords * 0.9);\n});\nif (!shortScenes.length) {\n  return { json: { ...scenesResponse, stage2_enrich_needed: false } };\n}\nconst chunkSize = 7;\nconst chunks = [];\nfor (let i = 0; i < shortScenes.length; i += chunkSize) chunks.push(shortScenes.slice(i, i + chunkSize));\nlet deltaConsumed = 0;\nconst batch = chunks.map((chunk, chunkIndex) => {\n  const isLast = chunkIndex === chunks.length - 1;\n  const runtimeShare = isLast ? runtimeDelta - deltaConsumed : Math.round((runtimeDelta * chunk.length) / shortScenes.length);\n  deltaConsumed += runtimeShare;\n  const chunkRuntimeSec = chunk.reduce((sum, scene) => sum + Math.max(4, Math.min(30, Number(scene.duration_sec || 4))), 0) + runtimeShare;\n  const chunkDialogueTarget = Math.round((budget * chunk.length) / sceneCount);\n  const sceneSummaries = chunk.map((scene) => ({\n    scene_order: scene.scene_order,\n    beat_order: scene.beat_order,\n    location_code: scene.location_code,\n    visual_prompt: scene.visual_prompt,\n    action_summary: scene.action_summary,\n    dialogue_speaker_id: scene.dialogue_speaker_id,\n    voice_id: scene.voice_id,\n    voice_text: scene.voice_text,\n    emotion: scene.emotion,\n    duration_sec: scene.duration_sec,\n    mouth_visible: scene.mouth_visible,\n  }));\n  const system = 'You are the Stage-2 Dialogue Enrichment Editor (WF-02). Return STRICT JSON only: {\"scenes\": [...]}. Rewrite ONLY the supplied short scenes. Every speaking voice_text must be 40-55 natural ' + (ctx.language_name || 'Hindi') + ' words, unique in content, matching action_summary and emotion. This chunk total dialogue target is ' + chunkDialogueTarget + ' words (+/-10%). Keep every duration_sec between 4 and 30; this chunk duration_sec values must sum to ' + chunkRuntimeSec + ' seconds (+/-2) by naturally lengthening or shortening scene durations. Preserve scene_order and all non-dialogue fields. Do not copy, recycle, or repeat lines across scenes. Do not invent new canon.';\n  const user = JSON.stringify({ chunk: chunkIndex + 1, chunk_size: chunk.length, target_chunk_runtime_sec: chunkRuntimeSec, target_chunk_dialogue_words: chunkDialogueTarget, scenes: sceneSummaries });\n  return {\n    provider: 'gemini',\n    path: '/v1beta/openai/chat/completions',\n    body: { model: $env.LLM_FALLBACK_MODEL || 'models/gemini-2.0-flash', temperature: 0.25, max_tokens: 8192, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] },\n    command_id: ctx.command_id || ctx.sessionId,\n    project_id: ctx.project_id\n  };\n});\nconst policy = { concurrency: 1, inter_act_delay_ms: 4000, max_attempts: 5, backoff_base_ms: 2000, backoff_max_ms: 30000 };\nreturn { json: { ...scenesResponse, stage2_enrich_needed: true, llm_stage2_enrich_request_body: { batch, base_scenes: scenes, batch_mode: 'scenes_merge', batch_policy: policy, command_id: ctx.command_id || ctx.sessionId, project_id: ctx.project_id } } };"
       },
       "position": [
         4200,
@@ -1106,6 +1106,25 @@
           "timeout": 600000
         }
       }
+    },
+    {
+      "id": "f5b3c902-8e14-4a6d-b027-4c9d0e7a1b38",
+      "name": "If Stage 2 Enrich Needed",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ Boolean($json.stage2_enrich_needed) }}"
+            }
+          ]
+        }
+      },
+      "position": [
+        4325,
+        0
+      ]
     }
   ],
   "connections": {
@@ -1529,7 +1548,7 @@
       "main": [
         [
           {
-            "node": "Stage 2 Dialogue Enrichment",
+            "node": "If Stage 2 Enrich Needed",
             "type": "main",
             "index": 0
           }
@@ -1566,6 +1585,24 @@
         [
           {
             "node": "Backend: Error Callback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If Stage 2 Enrich Needed": {
+      "main": [
+        [
+          {
+            "node": "Stage 2 Dialogue Enrichment",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Output Validator, Rule 37 & JSON Sanitizer",
             "type": "main",
             "index": 0
           }

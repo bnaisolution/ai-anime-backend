@@ -84,6 +84,7 @@ test('backend blocks production success without media and bounds LLM batch dispa
   assert.match(gateway, /finish_reason/);
   assert.match(gateway, /x-ratelimit-reset-tokens/);
   assert.match(gateway, /parseRateLimitResetMs/);
+  assert.match(gateway, /parseRetryAfterMs/);
 });
 
 test('WF-02 Stage-1 uses act-wise batching with explicit output budget', () => {
@@ -125,7 +126,13 @@ test('WF-02 Stage-1 uses act-wise batching with explicit output budget', () => {
   const enrichHttp = node(wf, 'Stage 2 Dialogue Enrichment');
   assert.match(enrichBuilder.parameters.jsCode, /batch_mode: 'scenes_merge'/);
   assert.match(enrichBuilder.parameters.jsCode, /shortScenes/);
+  assert.match(enrichBuilder.parameters.jsCode, /stage2_enrich_needed: false/);
+  assert.match(enrichBuilder.parameters.jsCode, /stage2_enrich_needed: true/);
   assert.match(enrichBuilder.parameters.jsCode, /Do not copy, recycle, or repeat lines across scenes/);
+  const enrichIf = node(wf, 'If Stage 2 Enrich Needed');
+  assert.match(enrichIf.parameters.conditions.boolean[0].value1, /stage2_enrich_needed/);
+  assert.equal(wf.connections['Stage 2 Enrich Request Builder'].main[0][0].node, 'If Stage 2 Enrich Needed');
+  assert.equal(wf.connections['If Stage 2 Enrich Needed'].main[1][0].node, 'Output Validator, Rule 37 & JSON Sanitizer');
   assert.match(enrichHttp.parameters.jsonBody, /llm_stage2_enrich_request_body/);
   assert.equal(enrichHttp.parameters.options.timeout, 600000);
   const codeNodes = wf.nodes.filter((item) => item.type === 'n8n-nodes-base.code');

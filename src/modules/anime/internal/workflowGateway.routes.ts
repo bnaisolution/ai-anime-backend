@@ -7,7 +7,7 @@ import { executeTenantDbRequest, hasOffset, mergeTenantRows, type TenantDbResult
 import { buildProviderRequest } from './workflowGateway.llm';
 import { verifyWorkflowGatewayRequest } from './workflowGateway.auth';
 import { getDecryptedMapForUser } from '../infrastructure/infrastructure.service';
-import { estimateTokens, reserveTokenBudget } from '../../../core/ai-brain/modelRouter';
+import { estimateTokens, parseRetryAfterMs, reserveTokenBudget } from '../../../core/ai-brain/modelRouter';
 import { incrementCounter } from '../observability/metrics';
 import * as tenantDb from '../tenant/tenantDatabase.service';
 
@@ -394,6 +394,16 @@ export async function registerAnimeWorkflowGatewayRoutes(app: FastifyInstance): 
             const resetDelayMs = parseRateLimitResetMs(response.headers.get('x-ratelimit-reset-tokens'));
             if (resetDelayMs > 0) {
               nextGroqRequestAt = Math.max(nextGroqRequestAt, Date.now() + resetDelayMs + 250);
+            }
+            if (response.status === 429) {
+              const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'));
+              if (retryAfterMs > 0) {
+                nextGroqRequestAt = Math.max(nextGroqRequestAt, Date.now() + retryAfterMs + 250);
+                if (retryAfterMs > 60000) {
+                  incrementCounter('anime_llm_gateway_failures_total', { status: 429, reason: 'QUOTA_DEFERRED' });
+                  throw new AnimeError({ code: AnimeErrorCode.QUOTA_DEFERRED, message: `LLM batch item ${index + 1} quota deferred for ${Math.ceil(retryAfterMs / 1000)} seconds.`, httpStatus: 429, retryable: true });
+                }
+              }
             }
           }
           if (response.status === 413) {
