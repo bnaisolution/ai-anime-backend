@@ -7,7 +7,7 @@ const H = require('../helpers/env');
 const { buildScopedDbRequest } = H.dist('modules/anime/internal/workflowGateway.db.js');
 const { buildProviderRequest } = H.dist('modules/anime/internal/workflowGateway.llm.js');
 const { verifyGatewayHeaders, clearGatewayNonceCacheForTests } = H.dist('modules/anime/internal/workflowGateway.auth.js');
-const { mergeActBatch, resolveLlmBatchPolicy, llmBackoffDelayMs } = H.dist('modules/anime/internal/workflowGateway.routes.js');
+const { mergeActBatch, mergeScenesBatch, resolveLlmBatchPolicy, llmBackoffDelayMs } = H.dist('modules/anime/internal/workflowGateway.routes.js');
 
 const PROJECT_ID = '11111111-1111-4111-8111-111111111111';
 const OTHER_PROJECT_ID = '22222222-2222-4222-8222-222222222222';
@@ -128,4 +128,22 @@ test('act batch policy is sequential with spacing and bounded exponential backof
   assert.equal(llmBackoffDelayMs(4, 1500, 9000), 9000);
   assert.equal(resolveLlmBatchPolicy('acts').concurrency, 1);
   assert.ok(resolveLlmBatchPolicy('acts').interActDelayMs > 0);
+  assert.equal(resolveLlmBatchPolicy('scenes_merge').concurrency, 2);
+});
+
+test('scene merge replaces only enriched scenes and preserves base order', () => {
+  const base = [
+    { scene_order: 1, voice_text: 'first' },
+    { scene_order: 2, voice_text: 'second' },
+    { scene_order: 3, voice_text: 'third' },
+  ];
+  const merged = mergeScenesBatch(base, [{ scenes: [{ scene_order: 2, voice_text: 'expanded second' }] }]);
+  assert.equal(merged.scenes.length, 3);
+  assert.deepEqual(merged.scenes.map((scene) => scene.scene_order), [1, 2, 3]);
+  assert.equal(merged.scenes[0].voice_text, 'first');
+  assert.equal(merged.scenes[1].voice_text, 'expanded second');
+  assert.equal(merged.scenes[2].voice_text, 'third');
+  assert.equal(merged.enriched_count, 1);
+  assert.throws(() => mergeScenesBatch([], [{ scenes: [] }]), /requires base scenes/);
+  assert.throws(() => mergeScenesBatch(base, [{ scenes: [] }]), /no enriched scenes/);
 });

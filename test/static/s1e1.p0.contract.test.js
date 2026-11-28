@@ -111,11 +111,17 @@ test('WF-02 Stage-1 uses act-wise batching with explicit output budget', () => {
   assert.match(restoreBeats.parameters.jsCode, /originalActs\[index\]\?\.beat_orders/);
   assert.match(restoreBeats.parameters.jsCode, /STAGE1_REPAIR_BEAT_RESTORE_FAILED/);
   const parser = node(wf, 'Stage 1 Parser & Stage 2 Prompt Builder');
-  assert.match(parser.parameters.jsCode, /Use 90-100% of this per-scene dialogue budget/);
-  const dialogueExpander = node(wf, 'Stage 2 Dialogue Budget Expander');
-  assert.match(dialogueExpander.parameters.jsCode, /dialogue_word_budget/);
-  assert.match(dialogueExpander.parameters.jsCode, /voice_text/);
-  assert.match(dialogueExpander.parameters.jsCode, /STAGE2_RUNTIME_NORMALIZE_FAILED/);
+  assert.match(parser.parameters.jsCode, /Every speaking voice_text must be 40-55 words and unique/);
+  const enrichBuilder = node(wf, 'Stage 2 Enrich Request Builder');
+  const enrichHttp = node(wf, 'Stage 2 Dialogue Enrichment');
+  assert.match(enrichBuilder.parameters.jsCode, /batch_mode: 'scenes_merge'/);
+  assert.match(enrichBuilder.parameters.jsCode, /shortScenes/);
+  assert.match(enrichBuilder.parameters.jsCode, /Do not copy, recycle, or repeat lines across scenes/);
+  assert.match(enrichHttp.parameters.jsonBody, /llm_stage2_enrich_request_body/);
+  assert.equal(enrichHttp.parameters.options.timeout, 600000);
+  const codeNodes = wf.nodes.filter((item) => item.type === 'n8n-nodes-base.code');
+  assert.ok(codeNodes.every((item) => !item.parameters.jsCode.includes('pool[cursor % pool.length]')));
+  assert.ok(codeNodes.every((item) => !item.parameters.jsCode.includes('durationDelta')));
 });
 
 test('P0 migration and rollback exist', () => {

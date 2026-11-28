@@ -252,6 +252,30 @@ export function mergeActBatch(parsedResponses: any[]): Record<string, any> {
   };
 }
 
+export function mergeScenesBatch(baseScenes: any[], parsedResponses: any[]): Record<string, any> {
+  const base = Array.isArray(baseScenes) ? baseScenes.filter((scene) => scene && typeof scene === 'object') : [];
+  if (base.length === 0) {
+    throw new AnimeError({ code: AnimeErrorCode.OUTPUT_INVALID, message: 'Scene merge batch requires base scenes.' });
+  }
+  const enriched = new Map<number, any>();
+  for (const response of parsedResponses) {
+    const scenes = Array.isArray(response?.scenes) ? response.scenes : [];
+    for (const scene of scenes) {
+      const sceneOrder = Number(scene?.scene_order);
+      if (Number.isFinite(sceneOrder) && sceneOrder > 0) enriched.set(sceneOrder, scene);
+    }
+  }
+  if (enriched.size === 0) {
+    throw new AnimeError({ code: AnimeErrorCode.OUTPUT_INVALID, message: 'Scene merge batch returned no enriched scenes.' });
+  }
+  const scenes = base.map((scene) => {
+    const sceneOrder = Number(scene.scene_order);
+    const replacement = enriched.get(sceneOrder);
+    return replacement ? { ...scene, ...replacement, scene_order: sceneOrder } : scene;
+  });
+  return { scenes, batch_count: parsedResponses.length, enriched_count: enriched.size };
+}
+
 export async function registerAnimeWorkflowGatewayRoutes(app: FastifyInstance): Promise<void> {
   app.post('/v1/anime/internal/workflow/db', { config: { rateLimit: false } }, async (request: any, reply: any) => {
     const body = request.body as any;
@@ -404,6 +428,12 @@ export async function registerAnimeWorkflowGatewayRoutes(app: FastifyInstance): 
         const combined = mergeActBatch(parsedResponses);
         reply.status(200).header('content-type', 'application/json; charset=utf-8');
         reply.send(JSON.stringify({ choices: [{ message: { content: JSON.stringify(combined) } }], batch: { count: combined.acts.length } }));
+        return;
+      }
+      if (batchMode === 'scenes_merge') {
+        const combined = mergeScenesBatch(body.base_scenes, parsedResponses);
+        reply.status(200).header('content-type', 'application/json; charset=utf-8');
+        reply.send(JSON.stringify({ choices: [{ message: { content: JSON.stringify(combined) } }], batch: { count: parsedResponses.length, enriched: combined.enriched_count } }));
         return;
       }
       const base = parsedResponses[0] && typeof parsedResponses[0] === 'object' ? { ...parsedResponses[0] } : {};
