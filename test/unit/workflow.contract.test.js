@@ -41,10 +41,14 @@ test('WF-03 carries language into image and TTS requests', () => {
   assert.match(cache, /identityLock/);
   assert.match(cache, /language, language_name: languageName/);
 
-  const svara = wf03.nodes.find((entry) => entry.name === 'Branch B1: GitHub Svara TTS Primary');
+  const svara = wf03.nodes.find((entry) => entry.name === 'Branch B1: GPU Svara TTS Primary');
+  assert.ok(svara, 'WF-03 GPU Svara TTS node exists');
+  assert.match(svara.parameters.url, /primary_gpu_url \}\}\/v1\/tts\/svara/);
+  assert.match(svara.parameters.jsonBody, /text: \$json\.voice_text/);
   assert.match(svara.parameters.jsonBody, /language: \$json\.language/);
-  const fallback = wf03.nodes.find((entry) => entry.name === 'Branch B2: Supertonic TTS Fallback');
-  assert.match(fallback.parameters.jsonBody, /language: \$\(\'Restore Scene Context After Image\'\)\.item\.json\.language/);
+  assert.match(svara.parameters.jsonBody, /request_id:/);
+  assert.equal(wf03.nodes.some((entry) => String(entry.parameters?.url || '').includes('/v1/tts/supertonic')), false);
+  assert.equal(wf03.nodes.some((entry) => String(entry.parameters?.jsonBody || '').includes("worker_kind: 'cpu'") && String(entry.parameters?.jsonBody || '').includes('/v1/tts/svara')), false);
 });
 
 test('WF-11 never auto-approves a failed QC result', () => {
