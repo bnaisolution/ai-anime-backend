@@ -1,4 +1,4 @@
-export const TENANT_SCHEMA_VERSION = 2;
+export const TENANT_SCHEMA_VERSION = 3;
 
 export const TENANT_DATA_TABLES = [
   "projects",
@@ -29,6 +29,7 @@ export const TENANT_DATA_TABLES = [
   "episode_analytics",
   "project_analytics_insights",
   "audio_usage_log",
+  "audio_library_items",
   "published_content",
   "audit_log"
 ] as const;
@@ -647,6 +648,33 @@ CREATE TABLE IF NOT EXISTS anime_data.audio_usage_log (
     requested_hint jsonb
 );
 
+CREATE TABLE IF NOT EXISTS anime_data.audio_library_items (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    kind text NOT NULL,
+    tenant_id uuid,
+    user_id text,
+    category text,
+    mood text,
+    medium_tags jsonb NOT NULL DEFAULT '[]'::jsonb,
+    tags jsonb NOT NULL DEFAULT '[]'::jsonb,
+    name text,
+    duration_sec numeric(8,3),
+    file_url text,
+    file_id text,
+    storage_provider text,
+    license text,
+    license_url text,
+    attribution_required boolean NOT NULL DEFAULT false,
+    attribution_text text,
+    source text,
+    source_id text,
+    source_url text,
+    content_hash text,
+    usage_count integer NOT NULL DEFAULT 0,
+    created_at timestamp with time zone NOT NULL DEFAULT now(),
+    CONSTRAINT audio_library_items_kind_check CHECK (kind IN ('BGM', 'SFX'))
+);
+
 CREATE TABLE IF NOT EXISTS anime_data.published_content (
 
     id uuid DEFAULT gen_random_uuid() NOT NULL,
@@ -799,6 +827,10 @@ CREATE INDEX IF NOT EXISTS idx_anime_data_pending_actions_project ON anime_data.
 CREATE INDEX IF NOT EXISTS idx_anime_data_episode_analytics_project ON anime_data.episode_analytics (project_id);
 CREATE INDEX IF NOT EXISTS idx_anime_data_project_analytics_insights_project ON anime_data.project_analytics_insights (project_id);
 CREATE INDEX IF NOT EXISTS idx_anime_data_audio_usage_log_project ON anime_data.audio_usage_log (project_id);
+CREATE UNIQUE INDEX IF NOT EXISTS audio_library_items_source_source_id_uidx ON anime_data.audio_library_items (source, source_id) WHERE source IS NOT NULL AND source_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS audio_library_items_tenant_content_hash_uidx ON anime_data.audio_library_items (tenant_id, content_hash) WHERE tenant_id IS NOT NULL AND content_hash IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_anime_data_audio_library_items_tenant_kind ON anime_data.audio_library_items (tenant_id, kind);
+CREATE INDEX IF NOT EXISTS idx_anime_data_audio_library_items_user_kind ON anime_data.audio_library_items (user_id, kind);
 CREATE INDEX IF NOT EXISTS idx_anime_data_published_content_project ON anime_data.published_content (project_id);
 CREATE INDEX IF NOT EXISTS idx_anime_data_audit_log_project ON anime_data.audit_log (project_id);
 
@@ -808,4 +840,5 @@ CREATE INDEX IF NOT EXISTS idx_anime_data_scenes_project_season_ep_order ON anim
 CREATE INDEX IF NOT EXISTS idx_anime_data_clips_project_season_ep_order ON anime_data.clips (project_id, season_no, episode_no, scene_order);
 
 INSERT INTO anime_data.schema_migrations (version) VALUES (1) ON CONFLICT (version) DO NOTHING;
-INSERT INTO anime_data.schema_migrations (version) VALUES (2) ON CONFLICT (version) DO NOTHING;`;
+INSERT INTO anime_data.schema_migrations (version) VALUES (2) ON CONFLICT (version) DO NOTHING;
+INSERT INTO anime_data.schema_migrations (version) VALUES (3) ON CONFLICT (version) DO NOTHING;`;
