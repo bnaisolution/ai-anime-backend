@@ -9,6 +9,7 @@ import { resolveTenant } from '../tenant/tenant.service';
 import { PROMPT_CATEGORIES, canonicalGenreTitle, canonicalMediumKey, canonicalMediumTitle, parseGenreList, slugifyCreativeTitle } from '../prompts/creative.registry';
 import { buildCreativeMetadata, genreDisplayListForProject } from '../prompts/creative.service';
 import { mintWorkerJobToken } from '../workers/workerToken';
+import { incrementCounter } from '../observability/metrics';
 
 const PROMPT_READ_ROLES = ['owner', 'admin', 'editor', 'reviewer', 'viewer'];
 const PROMPT_WRITE_ROLES = ['owner', 'admin', 'editor'];
@@ -171,6 +172,26 @@ function evaluatePromptCompatibility(input: {
 
 function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, (match) => `\\${match}`);
+}
+
+export function resolveKeyframeCandidateCount(value: unknown, flagEnabled: boolean): 1 | 2 {
+  if (!flagEnabled) return 1;
+  const count = Number(value);
+  return Number.isFinite(count) && count >= 2 ? 2 : 1;
+}
+
+export function selectKeyframeCandidate<T>(candidates: T[], score: (candidate: T, index: number) => number): T | null {
+  if (!Array.isArray(candidates) || candidates.length === 0) return null;
+  let best: T | null = null;
+  let bestScore = Number.NEGATIVE_INFINITY;
+  candidates.forEach((candidate, index) => {
+    const value = Number(score(candidate, index));
+    if (Number.isFinite(value) && value > bestScore) {
+      bestScore = value;
+      best = candidate;
+    }
+  });
+  return best ?? candidates[0];
 }
 
 
@@ -399,6 +420,7 @@ class GenerateImageRequest(BaseModel):
     telegram_upload: Optional[TelegramUploadConfig] = None
     async_mode: bool = False
     callback_url: Optional[str] = None
+    keyframe_candidate_count: int = 1
 
 class VideoAssemblyRequest(BaseModel):
     project_id: str
@@ -789,16 +811,29 @@ def execute_image_generation_job(job_id: str, req: GenerateImageRequest) -> Dict
                     pipe.set_ip_adapter_scale(identity_scale)
                 except Exception:
                     pass
-            with torch.inference_mode():
-                image: Image.Image = pipe(**pipe_kwargs).images[0]
+            candidate_count = max(1, min(int(getattr(req, "keyframe_candidate_count", 1) or 1), 2))
+            candidate_records = []
             with tempfile.TemporaryDirectory() as tmpdir:
+                for candidate_index in range(candidate_count):
+                    candidate_seed = (seed + candidate_index * 7919) % (2**31)
+                    pipe_kwargs["generator"] = torch.Generator(device=DEVICE_0).manual_seed(candidate_seed)
+                    with torch.inference_mode():
+                        image: Image.Image = pipe(**pipe_kwargs).images[0]
+                    candidate_path = os.path.join(tmpdir, f"candidate_{candidate_index}.png")
+                    image.save(candidate_path, format="PNG", optimize=True)
+                    candidate_records.append({"index": candidate_index, "seed": candidate_seed, "file_size_bytes": os.path.getsize(candidate_path), "path": candidate_path})
+                selected = max(candidate_records, key=lambda item: item["file_size_bytes"])
                 out_png = os.path.join(tmpdir, f"proj_{req.project_id[:8]}_s{req.season_no}_ep{req.episode_no}_sc{req.scene_order}.png")
-                image.save(out_png, format="PNG", optimize=True)
+                shutil.copyfile(selected["path"], out_png)
                 file_size = os.path.getsize(out_png)
                 caption = f"KEYFRAME Project: {req.project_id} | S{req.season_no} Ep: {req.episode_no} | Scene: {req.scene_order}"
                 tg_res = upload_media_to_telegram(out_png, caption, req.telegram_upload)
                 clear_vram(DEVICE_0)
-                result_payload = {"ok": True, "status": "completed", "job_id": job_id, "project_id": req.project_id, "season_no": req.season_no, "episode_no": req.episode_no, "scene_order": req.scene_order, "engine": req.engine, "slot": SESSION_SLOT, "file_size_bytes": file_size, "identity_mode": identity_mode, "identity_reference_used": reference_image is not None, "ip_adapter_error": IP_ADAPTER_ERROR, "stages_skipped": stage_errors, "telegram_file_id": tg_res["file_id"], "tg_file_id": tg_res["file_id"], "telegram_url": tg_res["telegram_url"], "image_url": tg_res["telegram_url"]}
+                for record in candidate_records:
+                    record.pop("path", None)
+                    record["selected"] = record["index"] == selected["index"]
+                print(f"[keyframe] candidates={candidate_count} selected={selected['index']} sizes={[record['file_size_bytes'] for record in candidate_records]}", flush=True)
+                result_payload = {"ok": True, "status": "completed", "job_id": job_id, "project_id": req.project_id, "season_no": req.season_no, "episode_no": req.episode_no, "scene_order": req.scene_order, "engine": req.engine, "slot": SESSION_SLOT, "file_size_bytes": file_size, "identity_mode": identity_mode, "identity_reference_used": reference_image is not None, "ip_adapter_error": IP_ADAPTER_ERROR, "stages_skipped": stage_errors, "keyframe_candidate_count": candidate_count, "keyframe_candidates": candidate_records, "selected_candidate_index": selected["index"], "telegram_file_id": tg_res["file_id"], "tg_file_id": tg_res["file_id"], "telegram_url": tg_res["telegram_url"], "image_url": tg_res["telegram_url"]}
                 JOBS_STORE[job_id] = result_payload
                 notify_n8n_webhook(req.callback_url, result_payload)
                 return result_payload
@@ -2068,6 +2103,11 @@ export async function registerAnimeInfrastructureRoutes(app: FastifyInstance): P
 
   app.post('/v1/anime/infrastructure/:id/verify', { schema: { params: IdParams }, preHandler: [app.authenticate] }, async (request: any) => {
     const userId = authCheck(request);
-    return { data: await svc.verify(request.params.id, userId, request.anime?.request_id) };
+    const data = await svc.verify(request.params.id, userId, request.anime?.request_id);
+    const lastError = String((data as any)?.last_error || '');
+    if ((data as any)?.status === 'error' && (/^HTTP 5\d\d/i.test(lastError) || /out of memory|cuda oom|oomkilled/i.test(lastError))) {
+      incrementCounter('anime_gpu_oom_total', { source: 'infrastructure_verify', status: lastError.slice(0, 40) });
+    }
+    return { data };
   });
 }

@@ -20,6 +20,8 @@ export const animeEnvSchema = z.object({
   NARRATIVE_MEMORY: booleanFlag,
   SHOT_LEVEL_ASSEMBLY: booleanFlag,
   KEYFRAME_CANDIDATES: booleanFlag,
+  NARRATIVE_MEMORY_TOKEN_BUDGET: z.coerce.number().int().min(100).max(20000).catch(1200),
+  GROQ_STAGE1_FALLBACK_MODEL: z.string().optional().default('llama-3.3-70b-versatile'),
 });
 export type AnimeEnv = z.infer<typeof animeEnvSchema>;
 function parseAnimeEnvOnce(rawEnv: NodeJS.ProcessEnv): Readonly<AnimeEnv> {

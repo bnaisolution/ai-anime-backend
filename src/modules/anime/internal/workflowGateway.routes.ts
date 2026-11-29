@@ -189,6 +189,30 @@ export function resolveLlmBatchPolicy(batchMode: string, policy?: any): LlmBatch
   };
 }
 
+export function resolveGroqStage1ModelFallback(input: {
+  provider?: unknown;
+  batchMode?: unknown;
+  status?: unknown;
+  retryAfterMs?: unknown;
+  currentModel?: unknown;
+  fallbackModel?: unknown;
+  alreadyTried?: unknown;
+}): { useFallback: boolean; model?: string; stripResponseFormat: boolean } {
+  const provider = String(input.provider || '').toLowerCase();
+  const batchMode = String(input.batchMode || '').toLowerCase();
+  const status = Number(input.status);
+  const retryAfterMs = Number(input.retryAfterMs);
+  const currentModel = String(input.currentModel || '').trim();
+  const fallbackModel = String(input.fallbackModel || '').trim();
+  if (provider !== 'groq' || batchMode !== 'acts' || status !== 429 || !(retryAfterMs > 60000) || input.alreadyTried === true) {
+    return { useFallback: false, stripResponseFormat: false };
+  }
+  if (!fallbackModel || fallbackModel === currentModel) {
+    return { useFallback: false, stripResponseFormat: false };
+  }
+  return { useFallback: true, model: fallbackModel, stripResponseFormat: true };
+}
+
 export function llmBackoffDelayMs(attempt: number, baseMs: number, maxMs: number): number {
   return Math.min(maxMs, baseMs * Math.pow(2, Math.max(0, attempt - 1)));
 }
@@ -356,6 +380,8 @@ export async function registerAnimeWorkflowGatewayRoutes(app: FastifyInstance): 
         let reserved = false;
         let providerText = '';
         let completed = false;
+        let requestBody: any = item.body;
+        let fallbackTried = false;
 
         for (let attempt = 1; attempt <= policy.maxAttempts; attempt += 1) {
           if (!reserved) {
@@ -378,7 +404,7 @@ export async function registerAnimeWorkflowGatewayRoutes(app: FastifyInstance): 
             response = await fetch(providerRequest.url, {
               method: 'POST',
               headers: providerRequest.headers,
-              body: JSON.stringify(item.body),
+              body: JSON.stringify(requestBody),
             });
           } catch {
             incrementCounter('anime_llm_gateway_failures_total', { status: 503, reason: 'NETWORK' });
@@ -400,6 +426,24 @@ export async function registerAnimeWorkflowGatewayRoutes(app: FastifyInstance): 
               if (retryAfterMs > 0) {
                 nextGroqRequestAt = Math.max(nextGroqRequestAt, Date.now() + retryAfterMs + 250);
                 if (retryAfterMs > 60000) {
+                  const fallback = resolveGroqStage1ModelFallback({
+                    provider: providerName,
+                    batchMode,
+                    status: response.status,
+                    retryAfterMs,
+                    currentModel: requestBody?.model,
+                    fallbackModel: animeEnv.GROQ_STAGE1_FALLBACK_MODEL,
+                    alreadyTried: fallbackTried,
+                  });
+                  if (fallback.useFallback) {
+                    fallbackTried = true;
+                    const nextBody: Record<string, any> = { ...(requestBody || {}), model: fallback.model };
+                    if (fallback.stripResponseFormat) delete nextBody.response_format;
+                    requestBody = nextBody;
+                    incrementCounter('anime_stage1_fallback_total', { from: String(item.body?.model || 'unknown'), to: String(fallback.model || 'unknown') });
+                    attempt -= 1;
+                    continue;
+                  }
                   incrementCounter('anime_llm_gateway_failures_total', { status: 429, reason: 'QUOTA_DEFERRED' });
                   throw new AnimeError({ code: AnimeErrorCode.QUOTA_DEFERRED, message: `LLM batch item ${index + 1} quota deferred for ${Math.ceil(retryAfterMs / 1000)} seconds.`, httpStatus: 429, retryable: true });
                 }
@@ -415,6 +459,9 @@ export async function registerAnimeWorkflowGatewayRoutes(app: FastifyInstance): 
               status: response.status,
               reason: response.status === 429 ? 'QUOTA_DEFERRED' : 'PROVIDER_UNAVAILABLE',
             });
+            if (fallbackTried && response.status === 429) {
+              throw new AnimeError({ code: AnimeErrorCode.QUOTA_DEFERRED, message: `LLM batch item ${index + 1} fallback model was rate limited.`, httpStatus: 429, retryable: true });
+            }
             if (attempt < policy.maxAttempts) {
               const resetWaitMs = Math.max(0, nextGroqRequestAt - Date.now());
               await sleep(Math.max(llmBackoffDelayMs(attempt, policy.backoffBaseMs, policy.backoffMaxMs), resetWaitMs));

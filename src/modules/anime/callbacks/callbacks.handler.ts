@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { writeAudit } from '../audit/audit.writer';
 import { animeEnv } from '../config/anime.env';
 import { animeSupabase } from '../db/anime.supabase';
+import { incrementCounter } from '../observability/metrics';
 import { AnimeError, AnimeErrorCode } from '../errors/anime.errors';
 import { redactSensitivePayload } from '../../../security/payloadRedaction';
 import { insertCallback } from './callbacks.repo';
@@ -21,6 +22,14 @@ export async function handleCallbackRequest(input: { source: 'n8n' | 'worker'; r
   }
   if (terminal && String(payload.wf_key || '').toUpperCase() === 'WF-03' && completionScope !== 'EPISODE') {
     throw new AnimeError({ code: AnimeErrorCode.WORKFLOW_CONTRACT_MISMATCH, message: 'WF-03 terminal callback must be EPISODE scope.' });
+  }
+  const callbackStatus = String(payload.status || '').toUpperCase();
+  if (terminal && ['FAILED', 'ERROR', 'CANCELLED'].includes(callbackStatus)) {
+    incrementCounter('anime_quality_gate_rejected_total', { reason: 'TERMINAL_FAILED', wf: String(payload.wf_key || 'unknown'), stage: callbackStage || 'unknown' });
+  }
+  const errorText = [payload.error, payload.message, payload.reason, payload.result?.error].filter(Boolean).map(String).join(' ');
+  if (terminal && /out of memory|cuda oom|oomkilled|cuda_error_out_of_memory/i.test(errorText)) {
+    incrementCounter('anime_gpu_oom_total', { source: input.source });
   }
   const commandId = typeof payload.command_id === 'string' && payload.command_id.trim() ? payload.command_id.trim() : null;
   if (commandId) {
