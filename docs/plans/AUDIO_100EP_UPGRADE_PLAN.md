@@ -2,7 +2,7 @@
 
 **Version:** v1.1  
 **Date:** 2026-11-29  
-**Status:** PHASE A IMPLEMENTED + SYNTHETIC E2E VERIFIED (2026-11-29); PHASE B WORKER + WF-03 WIRING IMPLEMENTED (pending live Kaggle GPU smoke gate).  
+**Status:** PHASE A IMPLEMENTED + SYNTHETIC E2E VERIFIED (2026-11-29); PHASE B WORKER + WF-03 WIRING IMPLEMENTED; PHASE C CODE + MIGRATION FILES + WF-02/WF-03 WIRING IMPLEMENTED (pending DB migration approval and live 1-episode verification gate).  
 **Scope:** S1E1 P0/P1 progress audit, proof-based runtime model audit, Phase A/B/C implementation plan, gates, rollback, and verification.
 
 > This file is the durable plan for the audio upgrade. Phase A must pass its gate before Phase B is touched. Phase B must pass before Phase C. P1/P2 remain gated until S1E1 replay P0 is cleanly locked.

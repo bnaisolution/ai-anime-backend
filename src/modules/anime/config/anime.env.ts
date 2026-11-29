@@ -22,6 +22,8 @@ export const animeEnvSchema = z.object({
   KEYFRAME_CANDIDATES: booleanFlag,
   AUDIO_AUTOFETCH_ENABLED: booleanFlag,
   AUDIO_STARTER_PACK_ENABLED: booleanFlag,
+  AUDIO_ROLLOUT_MODE: z.enum(['shadow', 'gpu_primary', 'gpu_only', 'canary', 'disabled']).catch('gpu_primary'),
+  TTS_ENGINE_MODE: z.enum(['svara', 'disabled']).catch('svara'),
   VFX_ENABLED: booleanFlag,
   NARRATIVE_MEMORY_TOKEN_BUDGET: z.coerce.number().int().min(100).max(20000).catch(1200),
   GROQ_STAGE1_FALLBACK_MODEL: z.string().optional().default('llama-3.3-70b-versatile'),
@@ -44,5 +46,7 @@ export const animeFlags = Object.freeze({
   keyframeCandidates: animeEnv.KEYFRAME_CANDIDATES,
   audioAutofetchEnabled: animeEnv.AUDIO_AUTOFETCH_ENABLED,
   audioStarterPackEnabled: animeEnv.AUDIO_STARTER_PACK_ENABLED,
+  audioRolloutMode: animeEnv.AUDIO_ROLLOUT_MODE,
+  ttsEngineMode: animeEnv.TTS_ENGINE_MODE,
   vfxEnabled: animeEnv.VFX_ENABLED,
 });

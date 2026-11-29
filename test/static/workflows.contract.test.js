@@ -13,7 +13,7 @@ const EXPECTED = {
   'StoryWF-00_Main_Router.json': { id: 'U4pLz7pXmG2OqXlt', nodes: 37 },
   'StoryWF-01.json': { id: 'UeEXeimGGwqIh84T', nodes: 24 },
   'storywf02.json': { id: 'qRUdhg1PNDK2wJk6', nodes: 33 },
-  'storywf03.json': { id: 's4RGuFSDlevgD5nC', nodes: 53 },
+  'storywf03.json': { id: 's4RGuFSDlevgD5nC', nodes: 55 },
   'storywf04.json': { id: '8q9tF3VE0mLUZQfa', nodes: 33 },
   'storywf05.json': { id: 'ADPseu4KBfVveYrq', nodes: 19 },
   'storywf06.json': { id: 'WAB7tCTJSUilOp07', nodes: 20 },

@@ -1,4 +1,4 @@
-export const TENANT_SCHEMA_VERSION = 3;
+export const TENANT_SCHEMA_VERSION = 4;
 
 export const TENANT_DATA_TABLES = [
   "projects",
@@ -29,6 +29,7 @@ export const TENANT_DATA_TABLES = [
   "episode_analytics",
   "project_analytics_insights",
   "audio_usage_log",
+  "voice_continuity_log",
   "audio_library_items",
   "published_content",
   "audit_log"
@@ -207,6 +208,9 @@ CREATE TABLE IF NOT EXISTS anime_data.clips (
     transition_hint text DEFAULT 'hard_cut'::text,
     subtitle_text text,
     voice_modifiers jsonb DEFAULT '{}'::jsonb,
+    audio_engine text,
+    audio_license text,
+    tts_cache_key text,
     bgm_hint jsonb DEFAULT '{}'::jsonb,
     sfx_hints jsonb DEFAULT '[]'::jsonb,
     voice_id text,
@@ -262,6 +266,7 @@ CREATE TABLE IF NOT EXISTS anime_data.characters (
     locked_fields jsonb DEFAULT '[]'::jsonb,
     source text,
     validation_status text DEFAULT 'pending'::text,
+    tts_engine text,
     reference_version integer DEFAULT 1
 );
 
@@ -645,7 +650,29 @@ CREATE TABLE IF NOT EXISTS anime_data.audio_usage_log (
     resolved_code text,
     resolved_url text,
     fallback_tier text,
-    requested_hint jsonb
+    requested_hint jsonb,
+    scene_order integer,
+    license text,
+    engine text,
+    selection_reason text,
+    attribution_required boolean DEFAULT false
+);
+
+CREATE TABLE IF NOT EXISTS anime_data.voice_continuity_log (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    project_id uuid,
+    character_code text,
+    episode_no integer,
+    avg_pitch numeric(5,2),
+    prev_avg_pitch numeric(5,2),
+    drift numeric(5,2),
+    status text,
+    created_at timestamp with time zone DEFAULT now(),
+    engine text,
+    reference_hash text,
+    pitch numeric(8,3),
+    rate numeric(8,3),
+    duration_sec numeric(8,3)
 );
 
 CREATE TABLE IF NOT EXISTS anime_data.audio_library_items (
@@ -827,6 +854,8 @@ CREATE INDEX IF NOT EXISTS idx_anime_data_pending_actions_project ON anime_data.
 CREATE INDEX IF NOT EXISTS idx_anime_data_episode_analytics_project ON anime_data.episode_analytics (project_id);
 CREATE INDEX IF NOT EXISTS idx_anime_data_project_analytics_insights_project ON anime_data.project_analytics_insights (project_id);
 CREATE INDEX IF NOT EXISTS idx_anime_data_audio_usage_log_project ON anime_data.audio_usage_log (project_id);
+CREATE INDEX IF NOT EXISTS idx_anime_data_audio_usage_log_project_created ON anime_data.audio_usage_log (project_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_anime_data_voice_continuity_log_project_character ON anime_data.voice_continuity_log (project_id, character_code, created_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS audio_library_items_source_source_id_uidx ON anime_data.audio_library_items (source, source_id) WHERE source IS NOT NULL AND source_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS audio_library_items_tenant_content_hash_uidx ON anime_data.audio_library_items (tenant_id, content_hash) WHERE tenant_id IS NOT NULL AND content_hash IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_anime_data_audio_library_items_tenant_kind ON anime_data.audio_library_items (tenant_id, kind);
@@ -841,4 +870,5 @@ CREATE INDEX IF NOT EXISTS idx_anime_data_clips_project_season_ep_order ON anime
 
 INSERT INTO anime_data.schema_migrations (version) VALUES (1) ON CONFLICT (version) DO NOTHING;
 INSERT INTO anime_data.schema_migrations (version) VALUES (2) ON CONFLICT (version) DO NOTHING;
-INSERT INTO anime_data.schema_migrations (version) VALUES (3) ON CONFLICT (version) DO NOTHING;`;
+INSERT INTO anime_data.schema_migrations (version) VALUES (3) ON CONFLICT (version) DO NOTHING;
+INSERT INTO anime_data.schema_migrations (version) VALUES (4) ON CONFLICT (version) DO NOTHING;`;

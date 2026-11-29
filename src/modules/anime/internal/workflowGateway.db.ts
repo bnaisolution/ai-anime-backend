@@ -7,7 +7,7 @@ export const PROJECT_TABLES = new Set([
   'power_system', 'locations', 'artifacts', 'story_rules', 'story_timeline',
   'story_state_snapshots', 'canon_facts', 'bible_versions', 'mystery_tracker',
   'scene_library', 'motion_library', 'quota_usage', 'pending_actions',
-  'episode_analytics', 'project_analytics_insights', 'audio_usage_log',
+  'episode_analytics', 'project_analytics_insights', 'audio_usage_log', 'voice_continuity_log',
   'published_content', 'audit_log',
 ]);
 

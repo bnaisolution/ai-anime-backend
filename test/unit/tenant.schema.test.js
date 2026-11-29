@@ -13,9 +13,9 @@ const {
 const { PROJECT_TABLES } = H.dist('modules/anime/internal/workflowGateway.db.js');
 
 test('tenant schema covers every gateway project table', () => {
-  assert.equal(TENANT_SCHEMA_VERSION, 3);
-  assert.equal(TENANT_DATA_TABLES.length, 31);
-  assert.equal(TENANT_PROJECT_TABLES.size, 31);
+  assert.equal(TENANT_SCHEMA_VERSION, 4);
+  assert.equal(TENANT_DATA_TABLES.length, 32);
+  assert.equal(TENANT_PROJECT_TABLES.size, 32);
   for (const table of PROJECT_TABLES) {
     assert.ok(TENANT_PROJECT_TABLES.has(table), `missing tenant table ${table}`);
   }
@@ -33,6 +33,7 @@ test('tenant schema is idempotent and season aware', () => {
   assert.match(TENANT_SCHEMA_SQL, /ALTER TABLE anime_data\.projects ADD COLUMN IF NOT EXISTS tenant_id uuid/);
   assert.match(TENANT_SCHEMA_SQL, /INSERT INTO anime_data\.schema_migrations \(version\) VALUES \(2\)/);
   assert.match(TENANT_SCHEMA_SQL, /INSERT INTO anime_data\.schema_migrations \(version\) VALUES \(3\)/);
+  assert.match(TENANT_SCHEMA_SQL, /INSERT INTO anime_data\.schema_migrations \(version\) VALUES \(4\)/);
 });
 
 test('tenant schema mirrors audio_library_items for BYOD parity', () => {
@@ -40,4 +41,14 @@ test('tenant schema mirrors audio_library_items for BYOD parity', () => {
   assert.match(TENANT_SCHEMA_SQL, /audio_library_items_source_source_id_uidx/);
   assert.match(TENANT_SCHEMA_SQL, /audio_library_items_tenant_content_hash_uidx/);
   assert.match(TENANT_SCHEMA_SQL, /CHECK \(kind IN \('BGM', 'SFX'\)\)/);
+});
+
+test('tenant schema mirrors Phase C audio usage and voice continuity columns', () => {
+  assert.match(TENANT_SCHEMA_SQL, /CREATE TABLE IF NOT EXISTS anime_data\.voice_continuity_log \(/);
+  assert.match(TENANT_SCHEMA_SQL, /reference_hash text,\s+pitch numeric\(8,3\),\s+rate numeric\(8,3\),\s+duration_sec numeric\(8,3\)/);
+  assert.match(TENANT_SCHEMA_SQL, /audio_engine text,\s+audio_license text,\s+tts_cache_key text/);
+  assert.match(TENANT_SCHEMA_SQL, /tts_engine text,\s+reference_version integer DEFAULT 1/);
+  assert.match(TENANT_SCHEMA_SQL, /scene_order integer,\s+license text,\s+engine text,\s+selection_reason text/);
+  assert.match(TENANT_SCHEMA_SQL, /idx_anime_data_audio_usage_log_project_created/);
+  assert.match(TENANT_SCHEMA_SQL, /idx_anime_data_voice_continuity_log_project_character/);
 });

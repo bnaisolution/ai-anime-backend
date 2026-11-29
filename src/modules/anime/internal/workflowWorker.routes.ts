@@ -9,7 +9,6 @@ import { resolveCommandBinding } from './workflowGateway.routes';
 
 const PATH_SCOPES: Record<string, 'tts' | 'ffmpeg'> = {
   '/v1/tts/svara': 'tts',
-  '/v1/tts/supertonic': 'tts',
   '/v1/ffmpeg/render-episode': 'ffmpeg',
 };
 const GPU_SESSION_NAMES = new Set(['kaggle_story_engine', 'kaggle_secondary_engine']);

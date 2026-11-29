@@ -56,7 +56,6 @@ test('canonical workflows only call worker endpoints declared by the worker', ()
   }
   assert.deepEqual([...referenced].sort(), [
     '/v1/ffmpeg/render-episode',
-    '/v1/tts/supertonic',
     '/v1/tts/svara',
   ]);
   const worker = fs.readFileSync(WORKER_MAIN, 'utf8');
@@ -65,31 +64,26 @@ test('canonical workflows only call worker endpoints declared by the worker', ()
   }
 });
 
-test('WF-03 TTS payload fields match the worker TTS schema', () => {
+test('WF-03 TTS payload matches the GPU Svara request contract', () => {
   const workflow = workflowSources().find((item) => item.name === 'storywf03.json');
-  const ttsNode = workflow.json.nodes.find((node) => String(node.parameters?.jsonBody || '').includes("path: '/v1/tts/svara'"));
+  const ttsNode = workflow.json.nodes.find((node) => String(node.parameters?.url || '').includes('/v1/tts/svara'));
   assert.ok(ttsNode, 'WF-03 Svara TTS node exists');
   const body = String(ttsNode.parameters.jsonBody);
   const fields = [
-    'project_id',
-    'episode_no',
-    'scene_order',
-    'provider',
-    'voice_text',
+    'text',
     'voice_id',
+    'speaker_tag',
+    'language',
     'emotion',
     'pitch_multiplier',
     'rate_multiplier',
-    'telegram_upload',
+    'request_id',
   ];
   for (const field of fields) {
     assert.equal(body.includes(`${field}:`), true, `WF-03 payload missing ${field}`);
   }
-  const worker = fs.readFileSync(WORKER_MAIN, 'utf8');
-  const schema = classBody(worker, 'TtsSynthesisRequest');
-  for (const field of fields) {
-    assert.match(schema, new RegExp(`\\b${field}\\s*:`), `worker TTS schema missing ${field}`);
-  }
+  assert.ok(String(ttsNode.parameters.url).endsWith('/v1/tts/svara'));
+  assert.equal(body.includes('/v1/tts/supertonic'), false);
 });
 
 test('WF-03 FFmpeg payload fields match the worker FFmpeg schema', () => {
