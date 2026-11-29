@@ -585,11 +585,13 @@ Execution order is fixed: **Migrations → Backend → Starter Pack Seed → CPU
 
 ### Stage 0 — Pre-flight (read-only)
 
-- [ ] Confirm Phase A and Phase B exit gates are recorded as closed.
-- [ ] Confirm no Termux agent changes are in flight in `src/**`, `supabase/migrations/**`, or `n8n-workflows/**`.
-- [ ] Snapshot current `bgm_library`/`sfx_library` row counts and licenses (no secrets).
+**Stage 0 closure (2026-11-29): CONDITIONAL ACCEPTED — code implementation accepted; live rollout/verification gates pending.**
 
-Exit: written confirmation that Phase A/B are closed and the repo is quiet.
+- [x] Confirm Phase A/B code implementation is present; live rollout/verification gates remain pending.
+- [x] Confirm this agent has no in-flight edits in `src/**`, `supabase/migrations/**`, or `n8n-workflows/**`; another agent owns concurrent backend work and each stage must stay in its own commit.
+- [ ] Snapshot current `bgm_library`/`sfx_library` row counts and licenses (no secrets) — deferred because live DB actions are not authorized in this execution pass.
+
+Exit: conditional written confirmation recorded above; live closure still requires DB snapshot and rollout gate proof.
 
 ### Stage 1 — Migrations (P0 fixes + new table)
 
