@@ -6,8 +6,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const root = path.resolve(__dirname, '../..');
-const workerRoot = path.resolve(root, '../anime-cpu-worker');
-const androidRoot = path.resolve(root, '../ai-anime-android');
+function resolveSibling(preferred, fallback) {
+  const preferredPath = path.resolve(root, '..', preferred);
+  return fs.existsSync(preferredPath) ? preferredPath : path.resolve(root, '..', fallback);
+}
+const workerRoot = resolveSibling('anime-cpu-worker', 'ai-cpu-worker');
+const androidRoot = resolveSibling('ai-anime-android', 'ai-anime-android');
 function read(relative) { return fs.readFileSync(path.join(root, relative), 'utf8'); }
 function readWorker(relative) { return fs.readFileSync(path.join(workerRoot, relative), 'utf8'); }
 function readAndroid(relative) { return fs.readFileSync(path.join(androidRoot, relative), 'utf8'); }

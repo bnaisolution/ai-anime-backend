@@ -8,7 +8,11 @@ const H = require('../helpers/env');
 
 const WORKFLOW_DIR = path.join(H.backendRoot, 'n8n-workflows');
 const ANDROID_ROOT = path.join(H.repoRoot, 'ai-anime-android');
-const WORKER_ROOT = path.join(H.repoRoot, 'anime-cpu-worker');
+function resolveSibling(preferred, fallback) {
+  const preferredPath = path.join(H.repoRoot, preferred);
+  return fs.existsSync(preferredPath) ? preferredPath : path.join(H.repoRoot, fallback);
+}
+const WORKER_ROOT = resolveSibling('anime-cpu-worker', 'ai-cpu-worker');
 const BACKEND_SRC = path.join(H.backendRoot, 'src');
 const ANDROID_API = path.join(ANDROID_ROOT, 'app/src/main/java/org/dpdns/bnai/anime/core/network/AnimeApiService.kt');
 const WORKER_MAIN = path.join(WORKER_ROOT, 'main.py');
