@@ -64,6 +64,48 @@ test('database gateway separates system and project scopes', () => {
   assert.throws(() => buildScopedDbRequest({ path: '/rest/v1/projects', method: 'GET', project_id: PROJECT_ID, user_id: USER_ID, system: true }), /System workflows/);
 });
 
+test('database gateway scopes record_audio_usage RPC rows', () => {
+  const scoped = buildScopedDbRequest({
+    path: '/rest/v1/rpc/record_audio_usage',
+    method: 'POST',
+    body: { p_rows: [{ episode_no: 1, audio_type: 'BGM', asset_id: 'asset-1' }] },
+    project_id: PROJECT_ID,
+    user_id: USER_ID,
+  });
+  assert.equal(scoped.path, '/rest/v1/rpc/record_audio_usage');
+  assert.equal(scoped.table, 'audio_usage_log');
+  assert.equal(scoped.centralOnly, true);
+  assert.equal(scoped.body.p_rows[0].project_id, PROJECT_ID);
+  assert.throws(() => buildScopedDbRequest({
+    path: '/rest/v1/rpc/record_audio_usage',
+    method: 'POST',
+    body: { p_rows: [{ project_id: OTHER_PROJECT_ID }] },
+    project_id: PROJECT_ID,
+    user_id: USER_ID,
+  }), /does not match/);
+  assert.throws(() => buildScopedDbRequest({
+    path: '/rest/v1/rpc/record_audio_usage',
+    method: 'GET',
+    project_id: PROJECT_ID,
+    user_id: USER_ID,
+  }), /Unsupported/);
+  assert.throws(() => buildScopedDbRequest({
+    path: '/rest/v1/rpc/record_audio_usage',
+    method: 'POST',
+    body: {},
+    project_id: PROJECT_ID,
+    user_id: USER_ID,
+  }), /p_rows/);
+  assert.throws(() => buildScopedDbRequest({
+    path: '/rest/v1/rpc/record_audio_usage',
+    method: 'POST',
+    body: { p_rows: [] },
+    project_id: PROJECT_ID,
+    user_id: USER_ID,
+    system: true,
+  }), /System workflows/);
+});
+
 test('provider gateway injects backend keys and rejects unsafe paths', () => {
   const groq = buildProviderRequest({ provider: 'groq', path: '/openai/v1/chat/completions', body: { model: 'x' }, env: { GROQ_API_KEY: 'g-key' } });
   assert.equal(groq.headers.Authorization, 'Bearer g-key');

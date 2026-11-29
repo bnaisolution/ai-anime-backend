@@ -334,7 +334,7 @@ export async function registerAnimeWorkflowGatewayRoutes(app: FastifyInstance): 
       sendGatewayResult(reply, await executeSystemRequest(scoped));
       return;
     }
-    const centralOnly = GLOBAL_READ_TABLES.has(scoped.table) || scoped.table === 'kaggle_sessions';
+    const centralOnly = scoped.centralOnly === true || GLOBAL_READ_TABLES.has(scoped.table) || scoped.table === 'kaggle_sessions';
     const plane = centralOnly ? null : await tenantDb.resolveProjectDataPlaneById(binding.project_id);
     const result = plane && !plane.central
       ? await executeTenantDbRequest(scoped, requireTenantDsn(plane))

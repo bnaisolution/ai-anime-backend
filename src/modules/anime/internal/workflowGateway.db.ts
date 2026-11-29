@@ -15,6 +15,7 @@ export const GLOBAL_READ_TABLES = new Set(['voice_catalog', 'bgm_library', 'sfx_
 export const SYSTEM_TABLES = new Set(['pending_actions', 'episode_states', 'audit_log']);
 const PREFER_ALLOWLIST = new Set(['return=minimal', 'return=representation', 'resolution=merge-duplicates', 'resolution=ignore-duplicates']);
 const ALLOWED_METHODS = new Set(['GET', 'POST', 'PATCH']);
+const RECORD_AUDIO_USAGE_RPC_PATH = '/rest/v1/rpc/record_audio_usage';
 
 function badRequest(message: string): never {
   throw new AnimeError({ code: AnimeErrorCode.AUTH_INVALID, message });
@@ -119,6 +120,7 @@ export interface ScopedDbRequest {
   body?: unknown;
   prefer?: string;
   table: string;
+  centralOnly?: boolean;
 }
 
 export function buildScopedDbRequest(input: {
@@ -132,6 +134,37 @@ export function buildScopedDbRequest(input: {
 }): ScopedDbRequest {
   const method = String(input.method || 'GET').toUpperCase();
   if (!ALLOWED_METHODS.has(method)) badRequest('Unsupported database method.');
+
+  if (input.path === RECORD_AUDIO_USAGE_RPC_PATH) {
+    if (method !== 'POST') badRequest('Unsupported database method.');
+    if (input.system) badRequest('System workflows may not call record_audio_usage.');
+    const prefer = sanitizePrefer(input.prefer);
+    const body = input.body as any;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      badRequest('record_audio_usage body must be an object.');
+    }
+    if (!Array.isArray(body.p_rows)) {
+      badRequest('record_audio_usage requires a p_rows array.');
+    }
+    const rows = body.p_rows.map((row: any) => {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) {
+        badRequest('record_audio_usage rows must be objects.');
+      }
+      if (row.project_id !== undefined && String(row.project_id) !== input.project_id) {
+        badRequest('Request project_id does not match the authenticated project.');
+      }
+      return { ...row, project_id: input.project_id };
+    });
+    return {
+      path: RECORD_AUDIO_USAGE_RPC_PATH,
+      method: 'POST',
+      body: { ...body, p_rows: rows },
+      prefer,
+      table: 'audio_usage_log',
+      centralOnly: true,
+    };
+  }
+
   const table = extractTable(input.path);
   const isProject = PROJECT_TABLES.has(table);
   const isGlobal = GLOBAL_READ_TABLES.has(table);
