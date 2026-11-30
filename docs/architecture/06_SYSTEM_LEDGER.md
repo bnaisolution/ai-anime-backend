@@ -24,6 +24,13 @@
 - Retry 136537 bypassed Stage 2 enrichment in-memory only; Stage 1C succeeded, then `Output Validator` failed with `S1E1_STRICT_GATE_FAILED: screenplay_words=795, expected=220..264`; WF03 dispatch not reached, WF03 executions=0.
 - Existing command stayed `QUEUED`; episode stayed `SCRIPT_DRAFT` with scenes=3, clips=0, outbox_pending=6. No new episode, render, or WF03 execution was started.
 
+## 2026-11-30 WF-02 Stage 2 + Word Gate
+- Stage 2 `401` root cause: `If Stage 2 Enrich Needed` lacked `value2: true`, so `false` took the HTTP branch and sent no provider; backend missing-provider guard now fails closed with `OUTPUT_INVALID LLM provider is required.`
+- Strict gate stays `220..264`; repair prompt derives its target from `runtime_contract.screenplay_word_range`; `Stage 1C Restore Beats` clamps restored `act_text` and defines `ctx` before use.
+- Verification: `node --check`, build, `test:safe` 116/116 + 192/192 green; commits `fc47681fb44e049c3530e5318f490d01af9005cb`, `0e47196dbe0ff89a4352a65e74f4fa439981cefe`, `d9a55a3dafaf15f62af53816cd6e3aa68514d7d3`; live WF02 `active=true hash=aebb18a34975 nodes=33`.
+- Dry execution `136545` final_status `success`: Stage 1C recovery `ok`, `script_words=257`; Stage 2 `enrich_needed=false` and HTTP absent; Output Validator `can_proceed=true`, `word_count=257`, `scene_count=3`; WF-03 Dispatch present, Execute WF-03 absent; WF03 max still `136426`.
+- Existing command stayed `QUEUED`; episode `SCENE_PLAN_READY`, `qc_status=PENDING`, scenes=3, clips=0; outbox pending 6, event `b59cccf2-44c9-40fa-a129-50a64fc3fa8d` still pending. No new episode or render.
+
 ## Active Architecture
 - CPU exposure is a durable pull model: backend enqueues `worker_jobs`; CPU worker claims over outbound HTTPS and posts completion.
 - Canonical n8n workflows route database/provider traffic through the backend gateway and CPU traffic through the worker gateway.
@@ -38,5 +45,5 @@
 
 ## Pending / Next Steps
 1. Upload the 46 `starter_pack_v1` binaries to `bnaisolution/anime-audio-assets` so seeded metadata URLs resolve.
-2. Fix the separate Stage 2 enrichment provider `401` and screenplay strict-gate word mismatch before retrying WF02 to WF03; do not start a full render without explicit approval.
-3. Confirm n8n executions after the next authorized real run.
+2. Stage 2 provider `401` and strict-gate word mismatch are fixed and dry-verified; do not start WF03 or a full render without explicit approval.
+3. On approval, run the real WF02 continuation and confirm command/episode/outbox state plus WF03 execution.
