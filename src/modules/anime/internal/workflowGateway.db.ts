@@ -7,14 +7,16 @@ export const PROJECT_TABLES = new Set([
   'power_system', 'locations', 'artifacts', 'story_rules', 'story_timeline',
   'story_state_snapshots', 'canon_facts', 'bible_versions', 'mystery_tracker',
   'scene_library', 'motion_library', 'quota_usage', 'pending_actions',
-  'episode_analytics', 'project_analytics_insights', 'audio_usage_log',
+  'episode_analytics', 'project_analytics_insights', 'audio_usage_log', 'voice_continuity_log',
   'published_content', 'audit_log',
 ]);
 
 export const GLOBAL_READ_TABLES = new Set(['voice_catalog', 'bgm_library', 'sfx_library', 'kaggle_sessions']);
+export const USER_SCOPED_TABLES = new Set(['audio_library_items']);
 export const SYSTEM_TABLES = new Set(['pending_actions', 'episode_states', 'audit_log']);
 const PREFER_ALLOWLIST = new Set(['return=minimal', 'return=representation', 'resolution=merge-duplicates', 'resolution=ignore-duplicates']);
 const ALLOWED_METHODS = new Set(['GET', 'POST', 'PATCH']);
+const RECORD_AUDIO_USAGE_RPC_PATH = '/rest/v1/rpc/record_audio_usage';
 
 function badRequest(message: string): never {
   throw new AnimeError({ code: AnimeErrorCode.AUTH_INVALID, message });
@@ -96,6 +98,18 @@ function injectProjectIntoBody(body: any, projectId: string, userId: string, tab
   return Array.isArray(body) ? body.map(inject) : inject(body);
 }
 
+function injectUserIntoBody(body: any, userId: string): any {
+  if (body === undefined || body === null) return body;
+  const inject = (row: any): any => {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) badRequest('Database write body must be an object or array of objects.');
+    if (row.user_id !== undefined && String(row.user_id) !== userId) {
+      badRequest('Write body user_id does not match the authenticated user.');
+    }
+    return { ...row, user_id: userId };
+  };
+  return Array.isArray(body) ? body.map(inject) : inject(body);
+}
+
 function validateWriteBody(body: any): any {
   const validate = (row: any): any => {
     if (!row || typeof row !== 'object' || Array.isArray(row)) badRequest('Database write body must be an object or array of objects.');
@@ -119,6 +133,7 @@ export interface ScopedDbRequest {
   body?: unknown;
   prefer?: string;
   table: string;
+  centralOnly?: boolean;
 }
 
 export function buildScopedDbRequest(input: {
@@ -132,26 +147,59 @@ export function buildScopedDbRequest(input: {
 }): ScopedDbRequest {
   const method = String(input.method || 'GET').toUpperCase();
   if (!ALLOWED_METHODS.has(method)) badRequest('Unsupported database method.');
+
+  if (input.path === RECORD_AUDIO_USAGE_RPC_PATH) {
+    if (method !== 'POST') badRequest('Unsupported database method.');
+    if (input.system) badRequest('System workflows may not call record_audio_usage.');
+    const prefer = sanitizePrefer(input.prefer);
+    const body = input.body as any;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      badRequest('record_audio_usage body must be an object.');
+    }
+    if (!Array.isArray(body.p_rows)) {
+      badRequest('record_audio_usage requires a p_rows array.');
+    }
+    const rows = body.p_rows.map((row: any) => {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) {
+        badRequest('record_audio_usage rows must be objects.');
+      }
+      if (row.project_id !== undefined && String(row.project_id) !== input.project_id) {
+        badRequest('Request project_id does not match the authenticated project.');
+      }
+      return { ...row, project_id: input.project_id };
+    });
+    return {
+      path: RECORD_AUDIO_USAGE_RPC_PATH,
+      method: 'POST',
+      body: { ...body, p_rows: rows },
+      prefer,
+      table: 'audio_usage_log',
+      centralOnly: true,
+    };
+  }
+
   const table = extractTable(input.path);
   const isProject = PROJECT_TABLES.has(table);
   const isGlobal = GLOBAL_READ_TABLES.has(table);
+  const isUser = USER_SCOPED_TABLES.has(table);
   const isSystem = SYSTEM_TABLES.has(table);
-  if (!isProject && !isGlobal && !isSystem) badRequest(`Database table ${table} is not allowed.`);
+  if (!isProject && !isGlobal && !isUser && !isSystem) badRequest(`Database table ${table} is not allowed.`);
   if (input.system) {
-    if (!isSystem) badRequest(`System workflows may not access ${table}.`);
+    if (!isSystem && !isUser) badRequest(`System workflows may not access ${table}.`);
   } else {
     if (isGlobal && method !== 'GET') badRequest('Global catalog tables are read-only.');
-    if (!isProject && !isGlobal) badRequest(`Project workflows may not access ${table}.`);
+    if (!isProject && !isGlobal && !isUser) badRequest(`Project workflows may not access ${table}.`);
   }
 
   const { base, params } = parseQuery(input.path);
   if (!input.system && isProject) enforceProjectFilter(params, input.project_id, table);
-  if (!input.system && table === 'kaggle_sessions') enforceUserFilter(params, input.user_id);
+  if (!input.system && (isUser || table === 'kaggle_sessions')) enforceUserFilter(params, input.user_id);
   const prefer = sanitizePrefer(input.prefer);
   let body = input.body;
   if (method !== 'GET') {
     if (body === undefined || body === null) badRequest('Database write body is required.');
-    body = !input.system && isProject ? injectProjectIntoBody(body, input.project_id, input.user_id, table) : validateWriteBody(body);
+    if (!input.system && isUser) body = injectUserIntoBody(body, input.user_id);
+    else body = !input.system && isProject ? injectProjectIntoBody(body, input.project_id, input.user_id, table) : validateWriteBody(body);
   } else {
     body = undefined;
   }

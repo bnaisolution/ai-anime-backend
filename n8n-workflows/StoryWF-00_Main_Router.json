@@ -730,7 +730,9 @@
           "value": {
             "project_id": "={{ $('Restore Context After Audit').first().json.project_id }}",
             "episode_number": "={{ $('Restore Context After Audit').first().json.extracted_params?.episode_number || 1 }}",
-            "season_number": "={{ $('Restore Context After Audit').first().json.season_no || $('Restore Context After Audit').first().json.season_number || $('Restore Context After Audit').first().json.extracted_params?.season_no || 1 }}", "episode_title": "={{ $('Restore Context After Audit').first().json.episode_title || $('Restore Context After Audit').first().json.payload?.episode_title || '' }}", "episode_synopsis": "={{ $('Restore Context After Audit').first().json.episode_synopsis || $('Restore Context After Audit').first().json.payload?.episode_synopsis || '' }}",
+            "season_number": "={{ $('Restore Context After Audit').first().json.season_no || $('Restore Context After Audit').first().json.season_number || $('Restore Context After Audit').first().json.extracted_params?.season_no || 1 }}",
+            "episode_title": "={{ $('Restore Context After Audit').first().json.episode_title || $('Restore Context After Audit').first().json.payload?.episode_title || '' }}",
+            "episode_synopsis": "={{ $('Restore Context After Audit').first().json.episode_synopsis || $('Restore Context After Audit').first().json.payload?.episode_synopsis || '' }}",
             "user_prompt": "={{ $('Restore Context After Audit').first().json.userPrompt || $('Restore Context After Audit').first().json.rawText }}",
             "user_infrastructure": "={{ $('Restore Context After Audit').first().json.user_infrastructure }}",
             "project_style": "={{ $('Restore Context After Audit').first().json.project_style }}",
@@ -741,7 +743,8 @@
             "sessionId": "={{ $('Restore Context After Audit').first().json.sessionId || $('Restore Context After Audit').first().json.command_id }}"
           }
         }
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "8de76bea-958b-4668-b01c-d6f6430ef1c3",

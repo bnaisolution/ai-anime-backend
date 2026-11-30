@@ -1,5 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { writeAudit } from '../audit/audit.writer';
+import { incrementCounter } from '../observability/metrics';
+import { animeFlags } from '../config/anime.env';
+import { writeMemory } from '../intelligence/memory.service';
 import { CommandStatus } from '../commands/commands.types';
 import { insertCommandAtomic } from '../commands/commands.repo';
 import { animeSupabase } from '../db/anime.supabase';
@@ -73,6 +76,14 @@ export function extractCallbackMedia(callbackPayload: unknown) {
     season_no: firstNumber(cb.season_no, cb.season_number, result.season_no, result.season_number),
     audio_stats: firstRecord(cb.audio_stats, cbMedia.audio_stats, result.audio_stats, resultMedia.audio_stats),
   };
+}
+
+export function extractArtifactManifest(callbackPayload: unknown): Record<string, any> | null {
+  const cb = asRecord(callbackPayload);
+  const result = asRecord(cb.result);
+  const cbMedia = asRecord(cb.output_media);
+  const resultMedia = asRecord(result.output_media);
+  return firstRecord(cb.artifact_manifest, cbMedia.artifact_manifest, result.artifact_manifest, resultMedia.artifact_manifest);
 }
 
 function mergeOutputMedia(existing: unknown, media: ReturnType<typeof extractCallbackMedia>): Record<string, any> {
@@ -214,18 +225,30 @@ async function enqueueAutoQc(input: {
 export async function reconcileCommand(input: { project_id: string, command_id: string, callback_payload?: any, request_id?: string }): Promise<any> {
   const snap = await readCommandState(input.project_id, input.command_id);
   if (snap.command === null) return { command_id: input.command_id, next_status: CommandStatus.FAILED };
-  const prev = String(snap.command.status || '').toUpperCase(); const cb = input.callback_payload?.status?.toUpperCase(); const ep = snap.episode_state?.current_state?.toUpperCase();
+  const prev = String(snap.command.status || '').toUpperCase();
+  const callback = asRecord(input.callback_payload);
+  const cb = String(callback.status || '').toUpperCase();
+  const ep = snap.episode_state?.current_state?.toUpperCase();
   const intent = String(snap.command.intent || '').toUpperCase();
+  const productionIntent = PRODUCTION_INTENTS.has(intent);
+  const completionScope = firstString(callback.completion_scope, callback.completionScope);
+  const callbackStage = firstString(callback.stage, callback.callback_stage);
+  const terminal = callback.terminal === true;
+  const media = extractCallbackMedia(input.callback_payload);
+  const artifactManifest = extractArtifactManifest(input.callback_payload);
   const publishConfirmed = ep === 'PUBLISHED'
-    || String(input.callback_payload?.publish_status || '').toUpperCase() === 'PUBLISHED'
-    || input.callback_payload?.published === true
-    || Boolean(input.callback_payload?.published_at);
+    || String(callback.publish_status || '').toUpperCase() === 'PUBLISHED'
+    || callback.published === true
+    || Boolean(callback.published_at);
   if (['SUCCEEDED', 'FAILED'].includes(prev)) return { command_id: input.command_id, next_status: prev };
   let next = CommandStatus.RECONCILING;
+  let blockedNoMedia = false;
   if (intent === 'PUBLISH_NOW') {
     if (publishConfirmed) next = CommandStatus.SUCCEEDED;
     else if (['FAILED', 'ERROR', 'CANCELLED'].includes(cb) || ep?.endsWith('_FAILED')) next = CommandStatus.FAILED;
     else if (cb === 'MANUAL_REVIEW' || snap.pending_actions.length > 0) next = CommandStatus.MANUAL_REVIEW;
+  } else if (productionIntent && completionScope === 'SCENE_PLAN_ONLY') {
+    next = CommandStatus.RECONCILING;
   } else if (['SUCCEEDED', 'COMPLETED'].includes(cb) || ['COMPLETED', 'PUBLISHED'].includes(ep)) next = CommandStatus.SUCCEEDED;
   else if (['FAILED', 'ERROR', 'CANCELLED'].includes(cb) || ep?.endsWith('_FAILED')) next = CommandStatus.FAILED;
   else if (cb === 'MANUAL_REVIEW' || snap.pending_actions.length > 0) next = CommandStatus.MANUAL_REVIEW;
@@ -234,11 +257,27 @@ export async function reconcileCommand(input: { project_id: string, command_id: 
     if (ageMs > 30 * 60 * 1000) next = CommandStatus.MANUAL_REVIEW;
     else return { command_id: input.command_id, next_status: prev };
   }
+  if (next === CommandStatus.SUCCEEDED && productionIntent && !media.final_video_url) {
+    next = CommandStatus.MANUAL_REVIEW;
+    blockedNoMedia = true;
+    incrementCounter('anime_command_blocked_total', { reason: 'OUTPUT_MEDIA_MISSING' });
+    incrementCounter('anime_quality_gate_rejected_total', { reason: 'OUTPUT_MEDIA_MISSING' });
+  }
   if (next !== prev) {
+    incrementCounter('anime_command_status_total', { status: next });
     await animeSupabase.from('api_commands').update({ status: next }).eq('project_id', input.project_id).eq('id', input.command_id);
-    await writeAudit({ project_id: input.project_id, user_id: snap.command.user_id, workflow_name: 'SUPERVISOR_RECONCILER', action: 'COMMAND_STATE_RECONCILED', entity_type: 'API_COMMAND', entity_id: input.command_id, previous_value: { status: prev }, new_value: { status: next }, request_id: input.request_id });
+    await writeAudit({
+      project_id: input.project_id,
+      user_id: snap.command.user_id,
+      workflow_name: 'SUPERVISOR_RECONCILER',
+      action: 'COMMAND_STATE_RECONCILED',
+      entity_type: 'API_COMMAND',
+      entity_id: input.command_id,
+      previous_value: { status: prev },
+      new_value: { status: next, stage: callbackStage, completion_scope: completionScope, terminal },
+      request_id: input.request_id,
+    });
     if (next === CommandStatus.SUCCEEDED && input.callback_payload) {
-      const media = extractCallbackMedia(input.callback_payload);
       const payload = asRecord(snap.command.payload);
       const seasonNo = Number(payload.season_no || payload.season_number || media.season_no || 1);
       const epNo = snap.episode_state?.episode_no || payload.episode_no || payload.episode_number;
@@ -251,11 +290,25 @@ export async function reconcileCommand(input: { project_id: string, command_id: 
           .eq('episode_no', Number(epNo))
           .maybeSingle<{ output_media?: Record<string, unknown> | null }>();
         const mergedMedia = mergeOutputMedia(existing?.output_media, media);
-        await animeSupabase.from('episodes').update({ output_media: mergedMedia })
+        const episodePatch: Record<string, any> = { output_media: mergedMedia };
+        if (artifactManifest) episodePatch.artifact_manifest = artifactManifest;
+        await animeSupabase.from('episodes').update(episodePatch)
           .eq('project_id', input.project_id)
           .eq('season_no', seasonNo)
           .eq('episode_no', Number(epNo));
-        await writeAudit({ project_id: input.project_id, user_id: snap.command.user_id, workflow_name: 'SUPERVISOR_MEDIA_SAVE', action: 'EPISODE_MEDIA_SAVED', entity_type: 'EPISODE', entity_id: String(epNo), new_value: { final_video_url: media.final_video_url, full_audio_url: media.full_audio_url, duration_sec: mergedMedia.duration_sec ?? null, file_size_bytes: mergedMedia.file_size_bytes ?? null }, request_id: input.request_id });
+        await writeAudit({ project_id: input.project_id, user_id: snap.command.user_id, workflow_name: 'SUPERVISOR_MEDIA_SAVE', action: 'EPISODE_MEDIA_SAVED', entity_type: 'EPISODE', entity_id: String(epNo), new_value: { final_video_url: media.final_video_url, full_audio_url: media.full_audio_url, duration_sec: mergedMedia.duration_sec ?? null, file_size_bytes: mergedMedia.file_size_bytes ?? null, artifact_manifest_present: Boolean(artifactManifest) }, request_id: input.request_id });
+        if (media.final_video_url) {
+          incrementCounter('anime_media_success_total', { wf: String(callback.wf_key || 'unknown') });
+        }
+        if (animeFlags.narrativeMemory) {
+          const summary = `Episode S${seasonNo}E${Number(epNo)} completed: duration=${media.duration_sec ?? 'unknown'}s qc=${media.qc_status ?? 'PENDING'} media=${media.final_video_url || media.full_audio_url || ''}`;
+          writeMemory(input.project_id, 'episode_summary', summary, {
+            command_id: input.command_id,
+            season_no: seasonNo,
+            episode_no: Number(epNo),
+            source: 'supervisor',
+          }).catch((error) => console.warn('[Supervisor] narrative memory write failed', error instanceof Error ? error.message : error));
+        }
       }
       // WF-03 leaves qc_status='PENDING'; auto-dispatch WF-11 for real production masters.
       if (PRODUCTION_INTENTS.has(intent) && epNo && media.final_video_url) {
@@ -268,6 +321,20 @@ export async function reconcileCommand(input: { project_id: string, command_id: 
           media,
         });
       }
+    }
+    if (blockedNoMedia) {
+      await writeAudit({
+        project_id: input.project_id,
+        user_id: snap.command.user_id,
+        workflow_name: 'SUPERVISOR_RECONCILER',
+        action: 'COMMAND_SUCCESS_BLOCKED_NO_MEDIA',
+        entity_type: 'API_COMMAND',
+        entity_id: input.command_id,
+        previous_value: { status: prev },
+        new_value: { status: next, stage: callbackStage, completion_scope: completionScope, terminal },
+        reason: 'OUTPUT_MEDIA_MISSING',
+        request_id: input.request_id,
+      });
     }
   }
   return { command_id: input.command_id, next_status: next };

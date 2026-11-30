@@ -6,7 +6,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const H = require('../helpers/env');
 
-const workerRoot = path.join(H.repoRoot, 'anime-cpu-worker');
+const preferredWorkerRoot = path.join(H.repoRoot, 'anime-cpu-worker');
+const workerRoot = fs.existsSync(preferredWorkerRoot) ? preferredWorkerRoot : path.join(H.repoRoot, 'ai-cpu-worker');
 const mainPy = fs.readFileSync(path.join(workerRoot, 'main.py'), 'utf8');
 const requirements = fs.readFileSync(path.join(workerRoot, 'requirements.txt'), 'utf8');
 

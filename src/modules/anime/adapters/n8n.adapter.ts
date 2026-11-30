@@ -12,7 +12,7 @@ function resolveWf00WebhookUrl(): string {
   if (baseUrl) return `${baseUrl}/webhook/api/v1/router`;
   throw new AnimeError({ code: AnimeErrorCode.INTERNAL, message: 'WF_00_WEBHOOK_URL missing.', retryable: false });
 }
-export async function dispatchToWf00(envelope: any, timeoutMs = 45000): Promise<any> {
+export async function dispatchToWf00(envelope: any, timeoutMs = 120000): Promise<any> {
   const targetUrl = resolveWf00WebhookUrl();
   const timestampSec = Math.floor(Date.now() / 1000).toString();
   const wirePayload = { ...envelope, project_id: envelope.project_id, intent: envelope.intent, mode: envelope.mode ?? 'QUICK', episode_no: envelope.episode_no ?? 1, episode_number: envelope.episode_no ?? 1, season_no: envelope.season_no ?? 1, userPrompt: envelope.userPrompt ?? envelope.user_prompt ?? envelope.payload?.prompt ?? '', user_prompt: envelope.user_prompt ?? envelope.userPrompt ?? envelope.payload?.prompt ?? '', project_style: envelope.project_style ?? envelope.payload?.project_style ?? { visual_style: 'ANIME' }, user_infrastructure: envelope.user_infrastructure ?? envelope.payload?.user_infrastructure ?? {}, sessionId: `cmd_${envelope.command_id}` };

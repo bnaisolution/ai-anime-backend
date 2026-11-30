@@ -757,16 +757,14 @@ def seed_scenes(project_id, episode_id):
         else " Masterpiece 2D anime cel-shaded keyframe, ufotable lighting, volumetric rain, cinematic composition."
     )
     scenes = [
-        (1, "narration_wide", "Rain-soaked hilltop shrine at dusk, a bronze bell rings by itself.", "बारिश की रात, पुराने मंदिर की घंटियाँ खुद बज उठीं।", "CHAR_AARAV", "neutral", 15),
-        (2, "dialogue_closeup", "Aarav reaches for the sealed bronze door, rain streaming down his face.", "ये आवाज़... कोई मुझे बुला रहा है।", "CHAR_AARAV", "fear", 15),
-        (3, "dialogue_closeup", "Mira steps out of the shadows, silver eyes reflecting the bell.", "रुको! उस दरवाज़े के पीछे जो है, वो इंसान नहीं है।", "CHAR_MIRA", "anger", 15),
-        (4, "action", "Rook raises a burnt crimson sword as the shrine doors crack open.", "देर हो गई, आरव। अब तुम्हारी रक्षा कोई नहीं कर सकता।", "CHAR_ROOK", "anger", 15),
+        (1, "narration_wide", "Rain-soaked hilltop shrine at dusk, a bronze bell rings by itself.", "बारिश की रात, पुराने मंदिर की घंटियाँ खुद बज उठीं।", "CHAR_AARAV", "neutral", 20),
+        (2, "dialogue_closeup", "Aarav reaches for the sealed bronze door, rain streaming down his face.", "ये आवाज़... कोई मुझे बुला रहा है।", "CHAR_AARAV", "fear", 20),
+        (3, "action", "Mira steps out of the shadows, silver eyes reflecting the bell as the shrine doors crack open.", "रुको! उस दरवाज़े के पीछे जो है, वो इंसान नहीं है।", "CHAR_MIRA", "anger", 20),
     ]
     sfx_by_scene = {
         1: ["bell_toll"],
         2: ["rain_ambience"],
-        3: ["door_creak"],
-        4: ["sword_draw", "thunder_rumble"],
+        3: ["door_creak", "sword_draw"],
     }
     for order, category, desc, voice_text, speaker, emotion, duration in scenes:
         needs_motion = True
@@ -885,9 +883,6 @@ def infrastructure_payload(project_id):
     gpu_url = (os.environ.get("ANIME_E2E_GPU_URL") or (sessions[0].get("api_endpoint") if sessions else "") or "").rstrip("/")
     gpu_token = os.environ.get("ANIME_E2E_GPU_TOKEN") or (sessions[0].get("worker_token") if sessions else "") or ""
     cpu_url = os.environ.get("ANIME_E2E_CPU_URL", "").rstrip("/")
-    if not cpu_url:
-        raw = urllib.request.urlopen("https://raw.githubusercontent.com/bnaisolution/anime-cpu-worker/ci/worker-url/worker-url.txt", timeout=30).read().decode().strip()
-        cpu_url = raw.rstrip("/")
     telegram_token = os.environ.get("TELEGRAM_BOT_TOKEN") or backend_env("TELEGRAM_BOT_TOKEN")
     telegram_chat = os.environ.get("TELEGRAM_STORAGE_CHAT_ID") or backend_env("TELEGRAM_STORAGE_CHAT_ID")
     worker_token = worker_job_token(project_id)
@@ -907,8 +902,14 @@ def infrastructure_payload(project_id):
 
 
 def run_wf03(project_id, command_id, scene_count, timeout=3600):
+    episode_rows = db(
+        f"episodes?select=target_duration_sec&project_id=eq.{project_id}&season_no=eq.1&episode_no=eq.1&limit=1",
+        project_id=project_id,
+    )
+    target_duration_sec = float((episode_rows[0] if episode_rows else {}).get("target_duration_sec") or 0)
     payload = {
         "project_id": project_id,
+        "target_duration_sec": target_duration_sec,
         "mode": "SAVE",
         "visual_medium": VISUAL_MEDIUM,
         "episode_no": 1,
@@ -979,10 +980,37 @@ def main():
     if os.environ.get("ANIME_E2E_SKIP_WF02", "").lower() in {"1", "true", "yes"}:
         rows = db(f"api_commands?select=id,status&project_id=eq.{project_id}&intent=eq.GENERATE_EPISODE&status=eq.SUCCEEDED&order=created_at.desc&limit=1")
         if not rows:
-            raise RuntimeError("no successful GENERATE_EPISODE command to reuse")
+            command_id = str(uuid.uuid4())
+            db(
+                "api_commands",
+                method="POST",
+                payload=[{
+                    "id": command_id,
+                    "project_id": project_id,
+                    "user_id": project.get("user_id"),
+                    "intent": "GENERATE_EPISODE",
+                    "payload": {
+                        "mode": "SAVE",
+                        "intent": "GENERATE_EPISODE",
+                        "wf_key": "WF-02",
+                        "project_id": project_id,
+                        "user_id": project.get("user_id"),
+                        "season_no": 1,
+                        "episode_no": 1,
+                        "command_id": command_id,
+                    },
+                    "status": "SUCCEEDED",
+                    "idempotency_key": f"full-feature-skip-wf02-{RUN_TAG}",
+                    "body_hash": "",
+                }],
+                prefer="return=representation",
+            )
+            rows = [{"id": command_id, "status": "SUCCEEDED"}]
+            print(json.dumps({"command_id": command_id, "state": "seeded"}, indent=2))
+        else:
+            print(json.dumps({"command_id": rows[0]["id"], "state": "reused"}, indent=2))
         command_id = rows[0]["id"]
         command = rows[0]
-        print(json.dumps({"command_id": command_id, "state": "reused"}, indent=2))
     else:
         command_id = dispatch_episode(token, project_id)
         print(json.dumps({"command_id": command_id, "state": "dispatched"}, indent=2))

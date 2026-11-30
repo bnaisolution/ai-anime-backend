@@ -91,6 +91,7 @@ test('CPU worker traffic is routed through the Anime worker gateway', () => {
       const url = String(node.parameters.url || '');
       assert.equal(/github_worker_url|\$env\.(GITHUB|TTS|FFMPEG)_WORKER_URL/.test(url), false, `${workflow.name} / ${node.name}: direct CPU worker URL`);
       if (!url.includes('/v1/anime/internal/workflow/worker')) continue;
+      if (url.includes('/v1/anime/internal/workflow/worker/status')) continue;
       workerCount += 1;
       const headers = headersOf(node);
       const token = headers.find((header) => header.name === 'x-anime-workflow-token');
@@ -104,7 +105,7 @@ test('CPU worker traffic is routed through the Anime worker gateway', () => {
       assert.match(expression, /command_id:/, `${workflow.name} / ${node.name}: command binding`);
       const pathMatch = expression.match(/path: '([^']+)'/);
       assert.ok(pathMatch, `${workflow.name} / ${node.name}: worker path`);
-      assert.ok(['/v1/tts/svara', '/v1/tts/supertonic', '/v1/ffmpeg/render-episode'].includes(pathMatch[1]), `${workflow.name} / ${node.name}: allowed worker path`);
+      assert.ok(['/v1/tts/svara', '/v1/ffmpeg/render-episode'].includes(pathMatch[1]), `${workflow.name} / ${node.name}: allowed worker path`);
     }
   }
   assert.ok(workerCount > 0, 'CPU worker gateway must be used');
