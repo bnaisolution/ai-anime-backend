@@ -13,6 +13,14 @@
 - Canonical n8n WF-02 (`qRUdhg1PNDK2wJk6`) and WF-03 (`s4RGuFSDlevgD5nC`) updated via deactivate -> PUT -> activate; both remain `active=true`; verified live hashes `c53889e0bc0c` and `92ad1768e220`.
 - No secret values printed and no full/live episode render triggered.
 
+## 2026-11-30 WF-02 Stage 1C Restore Beats
+- Execution 136532 failed because Stage 1B fallback was skipped; `Stage 1C Restore Beats` parsed an empty Gemini response with `JSON.parse('')`.
+- `Stage 1C Restore Beats` now prefers executed Stage 1A output, then Stage 1B, then current input; tolerant JSON extraction/repair is marked recovered and never overrides a valid original script.
+- Malformed/truncated repair output falls back to the original script with `stage1_recovery` metadata; no `Unexpected end of JSON input` is thrown.
+- Replayed execution inputs: acts=1, beats=5, beat_orders=[1,2,3,4,5], recovery reason `ok`; truncated/missing-input simulations used original fallback.
+- Verification: `npm run build` green, `test:safe` 192/192 after contract marker restore.
+- WF02 repo hash changed to `59b96671da27`; live re-import pending until commit/push.
+
 ## Active Architecture
 - CPU exposure is a durable pull model: backend enqueues `worker_jobs`; CPU worker claims over outbound HTTPS and posts completion.
 - Canonical n8n workflows route database/provider traffic through the backend gateway and CPU traffic through the worker gateway.
@@ -22,9 +30,10 @@
 ## Constraints
 - Never force push, print secrets, or modify unrelated dirty primary-repo files.
 - Never build Android locally; verify with GitHub Actions.
-- Do not trigger a full/live episode render during sync or seed work.
+- Do not trigger a full/live episode render or a new episode during WF-02 repair checks.
 - n8n canonical ids are authoritative; update active workflows via deactivate -> PUT -> activate, not `--activeState=fromJson`.
 
 ## Pending / Next Steps
 1. Upload the 46 `starter_pack_v1` binaries to `bnaisolution/anime-audio-assets` so seeded metadata URLs resolve.
-2. Confirm n8n executions after the next real run; this sync intentionally triggered no render.
+2. Run the existing-command WF-02 dry-check up to WF03 dispatch; do not start a full render without explicit approval.
+3. Confirm n8n executions after the next authorized real run.
