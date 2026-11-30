@@ -306,6 +306,8 @@ SVARA_MODEL_ID = os.getenv("SVARA_MODEL_ID", "kenpath/svara-tts-v1")
 SNAC_MODEL_ID = os.getenv("SNAC_MODEL_ID", "hubertsiuzdak/snac_24khz")
 SVARA_LICENSE = "APACHE-2.0"
 SVARA_MIN_FREE_VRAM_MB = int(os.getenv("SVARA_MIN_FREE_VRAM_MB", "3000"))
+SVARA_MAX_NEW_TOKENS = int(os.getenv("SVARA_MAX_NEW_TOKENS", "768"))
+SVARA_MAX_TEXT_CHARS = int(os.getenv("SVARA_MAX_TEXT_CHARS", "420"))
 SVARA_TOKEN_BASE = 128266
 SVARA_BOS_TOKEN = 128000
 SVARA_START_OF_HUMAN = 128259
@@ -1054,23 +1056,66 @@ def build_svara_prompt_ids(tokenizer, text, speaker_id, emotion_tag, device):
     input_ids = torch.tensor([prompt_ids], dtype=torch.long, device=device)
     return input_ids, torch.ones_like(input_ids)
 
+def _pick_svara_device():
+    candidates = []
+    for dev in [DEVICE_1, DEVICE_0]:
+        if dev == "cpu" or not torch.cuda.is_available():
+            continue
+        if dev not in candidates:
+            candidates.append(dev)
+    for dev in candidates:
+        try:
+            free_vram, _ = torch.cuda.mem_get_info(dev)
+            if free_vram >= SVARA_MIN_FREE_VRAM_MB * 1024 * 1024:
+                return dev
+        except Exception:
+            continue
+    # fallback: pick device with most free vram
+    best_dev, best_free = None, -1
+    for dev in candidates:
+        try:
+            free_vram, _ = torch.cuda.mem_get_info(dev)
+            if free_vram > best_free:
+                best_dev, best_free = dev, free_vram
+        except Exception:
+            pass
+    return best_dev or DEVICE_1
+
 def load_svara_engine():
     if "svara" in MODEL_CACHE:
         return MODEL_CACHE["svara"]
     if not torch.cuda.is_available():
         raise HTTPException(status_code=503, detail="SVARA_CUDA_REQUIRED")
-    free_vram, _ = torch.cuda.mem_get_info(DEVICE_1)
+    gc.collect()
+    try:
+        torch.cuda.empty_cache()
+    except Exception:
+        pass
+    device = _pick_svara_device()
+    try:
+        free_vram, _ = torch.cuda.mem_get_info(device)
+    except Exception:
+        free_vram = 0
     if free_vram < SVARA_MIN_FREE_VRAM_MB * 1024 * 1024:
-        raise HTTPException(status_code=503, detail="SVARA_GPU_VRAM_INSUFFICIENT")
+        raise HTTPException(status_code=503, detail=f"SVARA_GPU_VRAM_INSUFFICIENT:{device}:{free_vram // (1024*1024)}MB")
     AutoTokenizer, AutoModelForCausalLM, SNAC = ensure_svara_dependencies()
     try:
         tokenizer = AutoTokenizer.from_pretrained(SVARA_MODEL_ID)
-        model = AutoModelForCausalLM.from_pretrained(SVARA_MODEL_ID, torch_dtype=torch.float16, low_cpu_mem_usage=True).to(DEVICE_1)
+        model = AutoModelForCausalLM.from_pretrained(
+            SVARA_MODEL_ID,
+            torch_dtype=torch.float16,
+            low_cpu_mem_usage=True,
+        ).to(device)
         model.eval()
-        snac_model = SNAC.from_pretrained(SNAC_MODEL_ID).eval().to(DEVICE_1)
+        snac_model = SNAC.from_pretrained(SNAC_MODEL_ID).eval().to(device)
     except Exception as exc:
+        gc.collect()
+        try:
+            torch.cuda.empty_cache()
+        except Exception:
+            pass
         raise HTTPException(status_code=503, detail=("SVARA_MODEL_LOAD_FAILED: " + str(exc))[:1000])
-    MODEL_CACHE["svara"] = (tokenizer, model, snac_model, DEVICE_1)
+    MODEL_CACHE["svara"] = (tokenizer, model, snac_model, device)
     return MODEL_CACHE["svara"]
 
 def decode_svara_snac_window(window, snac_model, device):
@@ -1126,9 +1171,21 @@ def run_svara_tts_job(req):
             tokenizer, model, snac_model, device = load_svara_engine()
             speaker_id = resolve_svara_speaker_id(req)
             emotion_tag = SVARA_EMOTION_TAGS.get((req.emotion or "neutral").lower().strip(), "")
+            max_chars = max(40, int(SVARA_MAX_TEXT_CHARS))
+            if len(text) > max_chars:
+                text = text[:max_chars].rsplit(" ", 1)[0].strip() or text[:max_chars]
             input_ids, attention_mask = build_svara_prompt_ids(tokenizer, text, speaker_id, emotion_tag, device)
+            max_new_tokens = max(128, min(int(SVARA_MAX_NEW_TOKENS), 1200))
             with torch.inference_mode():
-                output_ids = model.generate(input_ids=input_ids, attention_mask=attention_mask, max_new_tokens=1200, do_sample=True, temperature=0.65, top_p=0.9, repetition_penalty=1.1)
+                output_ids = model.generate(
+                    input_ids=input_ids,
+                    attention_mask=attention_mask,
+                    max_new_tokens=max_new_tokens,
+                    do_sample=True,
+                    temperature=0.65,
+                    top_p=0.9,
+                    repetition_penalty=1.1,
+                )
             generated_ids = output_ids[0][input_ids.shape[1]:].tolist()
             waveform = decode_svara_snac_tokens(generated_ids, snac_model, device)
             if waveform is None or len(waveform) <= 100:
@@ -1156,14 +1213,34 @@ def run_svara_tts_job(req):
             return result
         except HTTPException:
             raise
+        except torch.cuda.OutOfMemoryError as exc:
+            gc.collect()
+            try:
+                torch.cuda.empty_cache()
+            except Exception:
+                pass
+            MODEL_CACHE.pop("svara", None)
+            raise HTTPException(status_code=503, detail=("SVARA_OOM: " + str(exc))[:1000])
         except Exception as exc:
+            gc.collect()
+            try:
+                torch.cuda.empty_cache()
+            except Exception:
+                pass
             raise HTTPException(status_code=500, detail=("SVARA_TTS_FAILED: " + str(exc))[:1000])
         finally:
             end_job()
 
 @app.post("/v1/tts/svara")
 async def svara_tts_endpoint(req: SvaraTtsRequest, _: None = Depends(require_session_token)):
-    return await asyncio.to_thread(run_svara_tts_job, req)
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(run_svara_tts_job, req), timeout=180)
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=504, detail="SVARA_TTS_TIMEOUT")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=("SVARA_TTS_FAILED: " + str(exc))[:1000])
 
 @app.post("/v1/generate-image")
 async def generate_image_endpoint(req: GenerateImageRequest, _: None = Depends(require_session_token)):
