@@ -68,3 +68,4 @@
 64. [Stage Metrics]: Stage/provider Prometheus labels must stay low-cardinality (`stage`, `provider`, `model`, `wf`, `status`); never label by command, project, episode, user, or request id.
 65. [Advanced QC Default]: WF11 advanced audio/visual/continuity checks must be default off behind `QC_ADVANCED_ENABLED` plus per-check flags; missing metadata must never fail QC, and only explicit violation markers may reject.
 66. [Workflow Import Flags]: n8n workflow JSON imports do not carry env flags. Verify `QC_ADVANCED_ENABLED`, `QC_AUDIO_CHECK_ENABLED`, `QC_VISUAL_CHECK_ENABLED`, and `QC_CONTINUITY_CHECK_ENABLED` are unset in the n8n container after WF11 import to keep advanced QC default off.
+67. [Kaggle Status Semantics]: `kernels/status` returning `cancelAcknowledged` means the last run was cancelled, not that the kernel is running. Do not trigger WF03 until `kaggle_sessions.api_endpoint` is non-null and worker `/health` confirms `svara_loaded=true`.
