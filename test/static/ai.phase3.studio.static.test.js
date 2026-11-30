@@ -29,7 +29,7 @@ test('WF-02 consumes persisted cast visual DNA and voice configuration', () => {
 test('WF-03 consumes persisted cast DNA, reference images and voices', () => {
   const wf03 = read('n8n-workflows/storywf03.json');
   assert.match(wf03, /Fetch Characters & DNA/);
-  assert.match(wf03, /select=character_code,name,visual_dna,voice_config,reference_version,image_file_id/);
+  assert.match(wf03, /select=character_code,name,visual_dna,voice_config,tts_engine,reference_version,image_file_id/);
   assert.match(wf03, /charByCode/);
   assert.match(wf03, /voiceConfig\.voice_id/);
   assert.match(wf03, /charObj\.visual_dna/);

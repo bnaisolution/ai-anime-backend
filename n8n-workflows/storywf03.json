@@ -1511,7 +1511,7 @@
       "maxTries": 3,
       "waitBetweenTries": 1000,
       "continueOnFail": true,
-      "onError": "continueRegularOutput",
+      "onError": "continueErrorOutput",
       "position": [
         2240,
         432
@@ -2351,7 +2351,13 @@
             "index": 0
           }
         ],
-        [],
+        [
+          {
+            "node": "Backend: Error Callback",
+            "type": "main",
+            "index": 0
+          }
+        ],
         [],
         []
       ]

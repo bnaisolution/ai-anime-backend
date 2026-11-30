@@ -164,6 +164,9 @@ function evaluatePromptCompatibility(input: {
   if (rule?.models && model && !rule.models.includes(model)) {
     reasons.push(`Genre ${genre} is not compatible with model ${model}.`);
   }
+  if (medium === 'REAL_HUMAN' && model === 'ANIMATEDIFF') {
+    reasons.push('REAL_HUMAN medium cannot be rendered with ANIMATEDIFF.');
+  }
   if ((medium === 'ANIME' || medium === 'MANHWA' || medium === '2D_ANIMATION') && model === 'RUNWAY') {
     reasons.push(`${medium} requires an animation-capable model; RUNWAY is not approved for this medium.`);
   }

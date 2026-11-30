@@ -42,7 +42,7 @@ test('project cutover and wallet are explicit and idempotent', () => {
   assert.match(service, /on conflict \("id"\) \$\{conflict\}/);
   assert.match(service, /TENANT_DATA_TABLES/);
   assert.match(service, /rollbackProjectsToCentral/);
-  assert.match(schema, /TENANT_SCHEMA_VERSION = 2/);
+  assert.match(schema, /TENANT_SCHEMA_VERSION = 5/);
   assert.match(schema, /episodes_project_season_ep_uidx/);
 });
 

@@ -94,7 +94,7 @@ test('WF-02 Stage-1 uses act-wise batching with explicit output budget', () => {
   const stage1b = node(wf, 'Stage 1B: Gemini Fallback Script Writer');
   assert.match(context.parameters.jsCode, /batch_mode: 'acts'/);
   assert.match(context.parameters.jsCode, /batch_policy: stage1BatchPolicy/);
-  assert.match(context.parameters.jsCode, /inter_act_delay_ms: 5000/);
+  assert.match(context.parameters.jsCode, /inter_act_delay_ms: 12000/);
   assert.match(context.parameters.jsCode, /max_attempts: 5/);
   assert.match(context.parameters.jsCode, /max_tokens: 8192/);
   assert.match(context.parameters.jsCode, /stage1Batch/);
