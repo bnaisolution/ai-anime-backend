@@ -8,6 +8,7 @@ import { buildFallbackPlan } from './universalFallback';
 import { assertPlatformActionAllowed, getPlatformManagedStatus } from './platform.service';
 import { cancelPlatformQueueItem, getPlatformBillingSummary, getPlatformPoolStatus, listPlatformQueue, recordPlatformUsage, releasePlatformLease, reservePlatformCapacity } from './platformPool.service';
 import { resolveTenant } from '../tenant/tenant.service';
+import { setGauge } from '../observability/metrics';
 
 const ComputeBody = Type.Object({
   requires_gpu: Type.Optional(Type.Boolean()),
@@ -148,7 +149,12 @@ export async function registerAnimePlatformRoutes(app: FastifyInstance): Promise
   });
 
   app.get('/v1/anime/platform/pool/status', { preHandler: [app.authenticate] }, async (request: any) => {
-    return { data: await getPlatformPoolStatus(), meta: { request_id: request.anime?.request_id } };
+    const data = await getPlatformPoolStatus();
+    setGauge('anime_gpu_queue_depth', data.queued);
+    for (const capacity of data.capacities) {
+      setGauge('anime_gpu_pool_used', capacity.used_units, { resource: String(capacity.resource), provider_id: String(capacity.provider_id) });
+    }
+    return { data, meta: { request_id: request.anime?.request_id } };
   });
 
   app.post('/v1/anime/platform/pool/reserve', { schema: { body: ReservePoolBody }, preHandler: [app.authenticate] }, async (request: any) => {

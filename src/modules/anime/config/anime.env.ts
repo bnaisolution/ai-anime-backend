@@ -26,6 +26,7 @@ export const animeEnvSchema = z.object({
   TTS_ENGINE_MODE: z.enum(['svara', 'disabled']).catch('svara'),
   VFX_ENABLED: booleanFlag,
   VFX_PRESET_MODE: z.enum(['safe', 'full']).catch('safe'),
+  STAGE_PROVIDER_POLICY: booleanFlag,
   NARRATIVE_MEMORY_TOKEN_BUDGET: z.coerce.number().int().min(100).max(20000).catch(1200),
   GROQ_STAGE1_FALLBACK_MODEL: z.string().optional().default('llama-3.3-70b-versatile'),
 });
@@ -51,4 +52,5 @@ export const animeFlags = Object.freeze({
   ttsEngineMode: animeEnv.TTS_ENGINE_MODE,
   vfxEnabled: animeEnv.VFX_ENABLED,
   vfxPresetMode: animeEnv.VFX_PRESET_MODE,
+  stageProviderPolicy: animeEnv.STAGE_PROVIDER_POLICY,
 });

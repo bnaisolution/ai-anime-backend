@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { animeEnv } from '../config/anime.env';
+import { animeEnv, animeFlags } from '../config/anime.env';
 import { animeSupabase } from '../db/anime.supabase';
 import { AnimeError, AnimeErrorCode } from '../errors/anime.errors';
 import { buildScopedDbRequest, GLOBAL_READ_TABLES } from './workflowGateway.db';
@@ -9,6 +9,7 @@ import { verifyWorkflowGatewayRequest } from './workflowGateway.auth';
 import { getDecryptedMapForUser } from '../infrastructure/infrastructure.service';
 import { estimateTokens, parseRetryAfterMs, reserveTokenBudget } from '../../../core/ai-brain/modelRouter';
 import { incrementCounter } from '../observability/metrics';
+import { normalizeProviderLabel, resolveStageKey, stageProviderAudit } from '../platform/stageProviderPolicy';
 import * as tenantDb from '../tenant/tenantDatabase.service';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -362,9 +363,14 @@ export async function registerAnimeWorkflowGatewayRoutes(app: FastifyInstance): 
       }
       const batchMode = String(body.batch_mode || 'scenes').toLowerCase();
       const policy = resolveLlmBatchPolicy(batchMode, body.batch_policy);
+      const batchStage = resolveStageKey({ stage: body.stage ?? body.stage_key ?? body.wf_stage, batch_mode: batchMode, task: body.task });
       let nextGroqRequestAt = 0;
       const parsedResponses: any[] = await mapWithConcurrency(batch, policy.concurrency, async (item: any, index: number) => {
         const providerName = String(item.provider || body.provider || '').toLowerCase();
+        const stage = resolveStageKey({ stage: item.stage ?? batchStage, batch_mode: batchMode, task: item.task ?? body.task });
+        const stageProvider = normalizeProviderLabel(providerName);
+        incrementCounter('anime_stage_requests_total', { stage, provider: stageProvider });
+        if (animeFlags.stageProviderPolicy) stageProviderAudit(stage, providerName, item.body?.model);
         const providerRequest = buildProviderRequest({
           provider: providerName,
           path: item.path,
@@ -386,7 +392,7 @@ export async function registerAnimeWorkflowGatewayRoutes(app: FastifyInstance): 
         for (let attempt = 1; attempt <= policy.maxAttempts; attempt += 1) {
           if (!reserved) {
             if (!reserveTokenBudget(budgetTokens)) {
-              incrementCounter('anime_llm_gateway_failures_total', { status: 429, reason: 'LOCAL_BUDGET' });
+              incrementCounter('anime_llm_gateway_failures_total', { status: 429, reason: 'LOCAL_BUDGET', stage, provider: stageProvider });
               if (attempt < policy.maxAttempts) {
                 await sleep(llmBackoffDelayMs(attempt, policy.backoffBaseMs, policy.backoffMaxMs));
                 continue;
@@ -407,7 +413,7 @@ export async function registerAnimeWorkflowGatewayRoutes(app: FastifyInstance): 
               body: JSON.stringify(requestBody),
             });
           } catch {
-            incrementCounter('anime_llm_gateway_failures_total', { status: 503, reason: 'NETWORK' });
+            incrementCounter('anime_llm_gateway_failures_total', { status: 503, reason: 'NETWORK', stage, provider: stageProvider });
             if (attempt < policy.maxAttempts) {
               await sleep(llmBackoffDelayMs(attempt, policy.backoffBaseMs, policy.backoffMaxMs));
               continue;
@@ -440,24 +446,26 @@ export async function registerAnimeWorkflowGatewayRoutes(app: FastifyInstance): 
                     const nextBody: Record<string, any> = { ...(requestBody || {}), model: fallback.model };
                     if (fallback.stripResponseFormat) delete nextBody.response_format;
                     requestBody = nextBody;
-                    incrementCounter('anime_stage1_fallback_total', { from: String(item.body?.model || 'unknown'), to: String(fallback.model || 'unknown') });
+                    incrementCounter('anime_stage1_fallback_total', { from: String(item.body?.model || 'unknown'), to: String(fallback.model || 'unknown'), stage, provider: stageProvider });
                     attempt -= 1;
                     continue;
                   }
-                  incrementCounter('anime_llm_gateway_failures_total', { status: 429, reason: 'QUOTA_DEFERRED' });
+                  incrementCounter('anime_llm_gateway_failures_total', { status: 429, reason: 'QUOTA_DEFERRED', stage, provider: stageProvider });
                   throw new AnimeError({ code: AnimeErrorCode.QUOTA_DEFERRED, message: `LLM batch item ${index + 1} quota deferred for ${Math.ceil(retryAfterMs / 1000)} seconds.`, httpStatus: 429, retryable: true });
                 }
               }
             }
           }
           if (response.status === 413) {
-            incrementCounter('anime_llm_gateway_failures_total', { status: 413, reason: 'INPUT_TOO_LARGE' });
+            incrementCounter('anime_llm_gateway_failures_total', { status: 413, reason: 'INPUT_TOO_LARGE', stage, provider: stageProvider });
             throw new AnimeError({ code: AnimeErrorCode.OUTPUT_INVALID, message: `LLM batch item ${index + 1} exceeded provider token limit.`, httpStatus: 413, retryable: false });
           }
           if (response.status === 429 || response.status === 503) {
             incrementCounter('anime_llm_gateway_failures_total', {
               status: response.status,
               reason: response.status === 429 ? 'QUOTA_DEFERRED' : 'PROVIDER_UNAVAILABLE',
+              stage,
+              provider: stageProvider,
             });
             if (fallbackTried && response.status === 429) {
               throw new AnimeError({ code: AnimeErrorCode.QUOTA_DEFERRED, message: `LLM batch item ${index + 1} fallback model was rate limited.`, httpStatus: 429, retryable: true });
@@ -473,7 +481,7 @@ export async function registerAnimeWorkflowGatewayRoutes(app: FastifyInstance): 
             throw new AnimeError({ code: AnimeErrorCode.PROVIDER_UNAVAILABLE, message: `LLM batch item ${index + 1} failed with status 503.`, httpStatus: 503, retryable: true });
           }
           if (!response.ok) {
-            incrementCounter('anime_llm_gateway_failures_total', { status: response.status, reason: 'PROVIDER_ERROR' });
+            incrementCounter('anime_llm_gateway_failures_total', { status: response.status, reason: 'PROVIDER_ERROR', stage, provider: stageProvider });
             throw new AnimeError({ code: AnimeErrorCode.PROVIDER_UNAVAILABLE, message: `LLM batch item ${index + 1} failed with status ${response.status}.`, httpStatus: response.status, retryable: response.status >= 500 });
           }
           completed = true;

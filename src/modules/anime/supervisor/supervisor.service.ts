@@ -257,6 +257,9 @@ export async function reconcileCommand(input: { project_id: string, command_id: 
     if (ageMs > 30 * 60 * 1000) next = CommandStatus.MANUAL_REVIEW;
     else return { command_id: input.command_id, next_status: prev };
   }
+  if (next === CommandStatus.SUCCEEDED && productionIntent) {
+    incrementCounter('anime_media_attempt_total', { wf: String(callback.wf_key || 'unknown') });
+  }
   if (next === CommandStatus.SUCCEEDED && productionIntent && !media.final_video_url) {
     next = CommandStatus.MANUAL_REVIEW;
     blockedNoMedia = true;

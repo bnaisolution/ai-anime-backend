@@ -1,0 +1,62 @@
+groups:
+  - name: anime-stage-alerts
+    rules:
+      - alert: AnimeStage1ShortOutput
+        expr: 'sum(increase(anime_quality_gate_rejected_total{reason=~"SHORT_STAGE1_OUTPUT|TERMINAL_FAILED",stage="STAGE1"}[10m])) >= 3'
+        for: 5m
+        labels:
+          service: anime-backend
+          severity: warning
+        annotations:
+          summary: Stage-1 short output rejected repeatedly
+          description: More than two Stage-1 short-output quality gate rejections in ten minutes.
+
+      - alert: AnimeStage2EmptyAct
+        expr: 'sum(increase(anime_quality_gate_rejected_total{reason=~"EMPTY_STAGE2_ACT|TERMINAL_FAILED",stage=~"STAGE2|SCENE_PLAN"}[10m])) >= 3'
+        for: 5m
+        labels:
+          service: anime-backend
+          severity: warning
+        annotations:
+          summary: Stage-2 empty act rejected repeatedly
+          description: More than two empty Stage-2 act quality gate rejections in ten minutes.
+
+      - alert: AnimeWf03CallbackFanoutHigh
+        expr: 'sum by (stage) (increase(anime_wf_callback_total{wf="WF03",terminal="true"}[10m])) > 20'
+        for: 2m
+        labels:
+          service: anime-backend
+          severity: warning
+        annotations:
+          summary: WF-03 terminal callback fanout above threshold
+          description: WF-03 terminal callbacks exceeded twenty in ten minutes for a stage.
+
+      - alert: AnimeSucceededWithoutMedia
+        expr: 'increase(anime_command_blocked_total{reason="OUTPUT_MEDIA_MISSING"}[10m]) > 0'
+        for: 0m
+        labels:
+          service: anime-backend
+          severity: critical
+        annotations:
+          summary: SUCCEEDED blocked because output media is missing
+          description: A production command reached SUCCEEDED without final media and was blocked.
+
+      - alert: AnimeGpuQueueHigh
+        expr: 'anime_gpu_queue_depth > 10'
+        for: 5m
+        labels:
+          service: anime-backend
+          severity: warning
+        annotations:
+          summary: GPU pool queue depth above threshold
+          description: The platform GPU pool has more than ten queued items for five minutes.
+
+      - alert: AnimeCallbackDuplicates
+        expr: 'sum by (wf, stage) (increase(anime_callback_duplicate_total[5m])) >= 5'
+        for: 2m
+        labels:
+          service: anime-backend
+          severity: warning
+        annotations:
+          summary: Duplicate callbacks above threshold
+          description: Five or more duplicate callbacks were observed in five minutes for a workflow and stage.
