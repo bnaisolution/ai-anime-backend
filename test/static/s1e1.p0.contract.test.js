@@ -22,6 +22,7 @@ test('WF-02 requires the runtime contract and fails closed on strict gates', () 
   assert.doesNotMatch(validator.parameters.jsCode, /rawScenes = \(stage1\.beats/);
   assert.match(validator.parameters.jsCode, /beat_count: __beatCount/);
   assert.match(validator.parameters.jsCode, /updated_at: new Date\(\)\.toISOString\(\)/);
+  assert.match(read('src/modules/anime/internal/workflowGateway.llm.ts'), /LLM provider is required/);
 });
 
 test('WF-02 emits terminal scene-plan callbacks', () => {
@@ -115,6 +116,9 @@ test('WF-02 Stage-1 uses act-wise batching with explicit output budget', () => {
   const restoreBeats = node(wf, 'Stage 1C Restore Beats');
   assert.match(restoreBeats.parameters.jsCode, /originalActs\[index\]\?\.beat_orders/);
   assert.match(restoreBeats.parameters.jsCode, /STAGE1_REPAIR_BEAT_RESTORE_FAILED/);
+  const repairRequest = node(wf, 'Stage 1C Repair Request Builder');
+  assert.doesNotMatch(repairRequest.parameters.jsCode, /Math\.max\(500/);
+  assert.match(repairRequest.parameters.jsCode, /wordRange\[0\] \/ acts\.length/);
   const parser = node(wf, 'Stage 1 Parser & Stage 2 Prompt Builder');
   assert.match(parser.parameters.jsCode, /Every speaking voice_text must be 40-55 words and unique/);
   assert.ok(!wf.nodes.some((item) => item.name === 'Stage 2A: Groq Section 14A Scene Router'));
@@ -131,6 +135,7 @@ test('WF-02 Stage-1 uses act-wise batching with explicit output budget', () => {
   assert.match(enrichBuilder.parameters.jsCode, /Do not copy, recycle, or repeat lines across scenes/);
   const enrichIf = node(wf, 'If Stage 2 Enrich Needed');
   assert.match(enrichIf.parameters.conditions.boolean[0].value1, /stage2_enrich_needed/);
+  assert.equal(enrichIf.parameters.conditions.boolean[0].value2, true);
   assert.equal(wf.connections['Stage 2 Enrich Request Builder'].main[0][0].node, 'If Stage 2 Enrich Needed');
   assert.equal(wf.connections['If Stage 2 Enrich Needed'].main[1][0].node, 'Output Validator, Rule 37 & JSON Sanitizer');
   assert.match(enrichHttp.parameters.jsonBody, /llm_stage2_enrich_request_body/);

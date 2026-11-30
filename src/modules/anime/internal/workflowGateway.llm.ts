@@ -14,6 +14,7 @@ export interface ProviderRequest {
 
 export function buildProviderRequest(input: { provider: string; path: string; body: unknown; env?: NodeJS.ProcessEnv; apiKey?: string | null }): ProviderRequest {
   const provider = String(input.provider || '').toLowerCase() as ProviderName;
+  if (!provider) throw new AnimeError({ code: AnimeErrorCode.OUTPUT_INVALID, message: 'LLM provider is required.' });
   const config = PROVIDERS[provider];
   if (!config) throw new AnimeError({ code: AnimeErrorCode.AUTH_INVALID, message: 'Unsupported LLM provider.' });
   const path = String(input.path || '');
