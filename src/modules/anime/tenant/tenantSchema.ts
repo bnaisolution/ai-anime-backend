@@ -1,4 +1,4 @@
-export const TENANT_SCHEMA_VERSION = 4;
+export const TENANT_SCHEMA_VERSION = 5;
 
 export const TENANT_DATA_TABLES = [
   "projects",
@@ -760,6 +760,10 @@ ALTER TABLE anime_data.clips ADD COLUMN IF NOT EXISTS camera_json jsonb DEFAULT 
 ALTER TABLE anime_data.clips ADD COLUMN IF NOT EXISTS continuity_json jsonb DEFAULT '{}'::jsonb;
 ALTER TABLE anime_data.clips ADD COLUMN IF NOT EXISTS keyframe_url text;
 ALTER TABLE anime_data.clips ADD COLUMN IF NOT EXISTS scene_state_json jsonb DEFAULT '{}'::jsonb;
+ALTER TABLE anime_data.scenes ADD COLUMN IF NOT EXISTS transition_in text;
+ALTER TABLE anime_data.scenes ADD COLUMN IF NOT EXISTS transition_out text;
+ALTER TABLE anime_data.clips ADD COLUMN IF NOT EXISTS transition_in text;
+ALTER TABLE anime_data.clips ADD COLUMN IF NOT EXISTS transition_out text;
 ALTER TABLE anime_data.episodes ADD COLUMN IF NOT EXISTS artifact_manifest jsonb DEFAULT '{}'::jsonb;
 ALTER TABLE anime_data.quota_usage ADD COLUMN IF NOT EXISTS tenant_id uuid;
 ALTER TABLE anime_data.episodes ALTER COLUMN season_no SET DEFAULT 1;
@@ -871,4 +875,5 @@ CREATE INDEX IF NOT EXISTS idx_anime_data_clips_project_season_ep_order ON anime
 INSERT INTO anime_data.schema_migrations (version) VALUES (1) ON CONFLICT (version) DO NOTHING;
 INSERT INTO anime_data.schema_migrations (version) VALUES (2) ON CONFLICT (version) DO NOTHING;
 INSERT INTO anime_data.schema_migrations (version) VALUES (3) ON CONFLICT (version) DO NOTHING;
-INSERT INTO anime_data.schema_migrations (version) VALUES (4) ON CONFLICT (version) DO NOTHING;`;
+INSERT INTO anime_data.schema_migrations (version) VALUES (4) ON CONFLICT (version) DO NOTHING;
+INSERT INTO anime_data.schema_migrations (version) VALUES (5) ON CONFLICT (version) DO NOTHING;`;

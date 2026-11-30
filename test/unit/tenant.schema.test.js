@@ -13,7 +13,7 @@ const {
 const { PROJECT_TABLES } = H.dist('modules/anime/internal/workflowGateway.db.js');
 
 test('tenant schema covers every gateway project table', () => {
-  assert.equal(TENANT_SCHEMA_VERSION, 4);
+  assert.equal(TENANT_SCHEMA_VERSION, 5);
   assert.equal(TENANT_DATA_TABLES.length, 32);
   assert.equal(TENANT_PROJECT_TABLES.size, 32);
   for (const table of PROJECT_TABLES) {
@@ -34,6 +34,7 @@ test('tenant schema is idempotent and season aware', () => {
   assert.match(TENANT_SCHEMA_SQL, /INSERT INTO anime_data\.schema_migrations \(version\) VALUES \(2\)/);
   assert.match(TENANT_SCHEMA_SQL, /INSERT INTO anime_data\.schema_migrations \(version\) VALUES \(3\)/);
   assert.match(TENANT_SCHEMA_SQL, /INSERT INTO anime_data\.schema_migrations \(version\) VALUES \(4\)/);
+  assert.match(TENANT_SCHEMA_SQL, /INSERT INTO anime_data\.schema_migrations \(version\) VALUES \(5\)/);
 });
 
 test('tenant schema mirrors audio_library_items for BYOD parity', () => {
@@ -41,6 +42,13 @@ test('tenant schema mirrors audio_library_items for BYOD parity', () => {
   assert.match(TENANT_SCHEMA_SQL, /audio_library_items_source_source_id_uidx/);
   assert.match(TENANT_SCHEMA_SQL, /audio_library_items_tenant_content_hash_uidx/);
   assert.match(TENANT_SCHEMA_SQL, /CHECK \(kind IN \('BGM', 'SFX'\)\)/);
+});
+
+test('tenant schema mirrors VFX transition contract columns for BYOD parity', () => {
+  assert.match(TENANT_SCHEMA_SQL, /ALTER TABLE anime_data\.scenes ADD COLUMN IF NOT EXISTS transition_in text/);
+  assert.match(TENANT_SCHEMA_SQL, /ALTER TABLE anime_data\.scenes ADD COLUMN IF NOT EXISTS transition_out text/);
+  assert.match(TENANT_SCHEMA_SQL, /ALTER TABLE anime_data\.clips ADD COLUMN IF NOT EXISTS transition_in text/);
+  assert.match(TENANT_SCHEMA_SQL, /ALTER TABLE anime_data\.clips ADD COLUMN IF NOT EXISTS transition_out text/);
 });
 
 test('tenant schema mirrors Phase C audio usage and voice continuity columns', () => {
