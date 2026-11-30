@@ -1,35 +1,24 @@
 # SYSTEM STATE LEDGER (Single Source of Truth)
 
-## 2026-11-30 Branch Syncs + Starter Pack + n8n
-- Backend primary stays on `feat/p1-wiring` @ `8349ab6`; dirty files preserved; diff guard `2e0e34e95b76633e6ccbebf0d42602b398aa880f`.
-- CPU primary stays on `remediation/2026-11-23` @ `093d921`; dirty `main.py` and `tests/test_audio_selection.py` preserved; diff guard `ef629a7d6491f0d757c8c5a2d29721b39769951a`.
-- CPU `origin/main` synced from `2021386` to `fe667671a30980885ba337a62629d212f3dd45dc`; Phase-A audio kept, VFX remediation added; pytest `60 passed`.
-- Backend `origin/main` synced and repaired: `81ac2c7` merge, `c451569` contract repair, `f665ec4` ledger, `3c99478` push confirm, `b04bd70` migration 030, `d28f40d` migration 031, `994fa3e` migration 032.
-- Contract repairs: pull-queue worker routes, restored `REAL_HUMAN`/`ANIMATEDIFF` route guard, tenant schema 5, WF-02 `inter_act_delay_ms: 12000`, WF-03 cast `tts_engine`, WF-03 HTTP error callback.
-- Backend verification: build green, `test:safe` green, static suite 192/192. Primary dirty files and temp symlink clean boundaries preserved.
-- Migrations applied to central anime DB: 030 adds `bgm_library.license_url` + `sfx_library.license_url`; 031 adds `audio_library_items_source_source_id_uidx`; 032 converts that index to non-partial for PostgREST `onConflict`.
-- Starter pack seeded idempotently with `ANIME_STARTER_PACK_ASSET_BASE_URL=https://raw.githubusercontent.com/bnaisolution/anime-audio-assets/main`; counts: `bgm_library=16`, `sfx_library=37`, `audio_library_items=46`, `starter_pack_v1_bgm=14`, `starter_pack_v1_sfx=32`, `starter_pack_v1_library=46`.
-- Starter-pack binaries are not yet in the public assets repo, so seeded metadata URLs currently 404 until upload; no binaries were stored in Supabase.
-- Canonical n8n WF-02 (`qRUdhg1PNDK2wJk6`) and WF-03 (`s4RGuFSDlevgD5nC`) updated via deactivate -> PUT -> activate; both remain `active=true`; verified live hashes `c53889e0bc0c` and `92ad1768e220`.
-- No secret values printed and no full/live episode render triggered.
+## 2026-11-30 Current Snapshot
+- Worktree `/tmp/opencode/backend-main-merge` on `opencode/main-sync-backend`; Stage 3 commits: `04da642` Svara endpoint, `245f5e2` SNAC install, `e38bbad` canonical Svara prompt/SNAC decode.
+- Primary backend stays on `feat/p1-wiring` @ `8349ab6`; dirty files preserved. CPU primary stays on `remediation/2026-11-23` @ `093d921`; dirty files preserved. CPU `origin/main` is `fe667671`.
+- Modified Stage 3 files: `src/modules/anime/infrastructure/infrastructure.routes.ts`, `test/static/gpu.worker.static.test.js`; WF03 repo/live hash `219eb4ae050d`, active=true, 55 nodes.
+- Verification: build green, `test:safe` 116/116 + 193/193, generated Kaggle Python compiles, 14 WF03 JS code blocks compile, no MMS/Edge/Supertonic fallback.
+- Live backend image `anime-backend:e38bbad`, container `ai-backend`, network `ec2-user_default`, alias `backend`; `/health` returns `{"status":"ok"}`.
+- No secret values printed; no new episode, batch, or full render started.
 
-## 2026-11-30 WF-02 Stage 1C Restore Beats
-- Execution 136532 failed because Stage 1B fallback was skipped; `Stage 1C Restore Beats` parsed an empty Gemini response with `JSON.parse('')`.
-- `Stage 1C Restore Beats` now prefers executed Stage 1A output, then Stage 1B, then current input; tolerant JSON extraction/repair is marked recovered and never overrides a valid original script.
-- Malformed/truncated repair output falls back to the original script with `stage1_recovery` metadata; no `Unexpected end of JSON input` is thrown.
-- Replayed execution inputs: acts=1, beats=5, beat_orders=[1,2,3,4,5], recovery reason `ok`; truncated/missing-input simulations used original fallback.
-- Verification: `npm run build` green, `test:safe` 192/192 after contract marker restore.
-- WF02 repo hash changed to `59b96671da27`; live WF02 re-imported and restored to `active=true` with that hash after dry-checks.
-- Retry 136536 reached `Stage 1C Restore Beats` successfully: recovery reason `ok`, acts=1, beats=5, beat_orders=[1,2,3,4,5]. It then failed at Stage 2 enrichment with `401 AUTH_INVALID: Unsupported LLM provider`; WF03 executions=0.
-- Retry 136537 bypassed Stage 2 enrichment in-memory only; Stage 1C succeeded, then `Output Validator` failed with `S1E1_STRICT_GATE_FAILED: screenplay_words=795, expected=220..264`; WF03 dispatch not reached, WF03 executions=0.
-- Existing command stayed `QUEUED`; episode stayed `SCRIPT_DRAFT` with scenes=3, clips=0, outbox_pending=6. No new episode, render, or WF03 execution was started.
+## WF-02 Repair (verified)
+- Stage 1C prefers executed Stage 1A output, tolerates malformed repair JSON, and never overrides a valid original script.
+- Stage 2 root cause was `If Stage 2 Enrich Needed` missing `value2: true`; backend now fails closed on missing LLM provider. Strict gate stays `220..264`; restored `act_text` is clamped and `ctx` is defined before use.
+- Dry execution `136545` passed: `script_words=257`, `scene_count=3`, `can_proceed=true`, WF03 dispatch present but Execute WF-03 absent. Existing command stayed `QUEUED`; episode `SCENE_PLAN_READY`, scenes=3, clips=0.
 
-## 2026-11-30 WF-02 Stage 2 + Word Gate
-- Stage 2 `401` root cause: `If Stage 2 Enrich Needed` lacked `value2: true`, so `false` took the HTTP branch and sent no provider; backend missing-provider guard now fails closed with `OUTPUT_INVALID LLM provider is required.`
-- Strict gate stays `220..264`; repair prompt derives its target from `runtime_contract.screenplay_word_range`; `Stage 1C Restore Beats` clamps restored `act_text` and defines `ctx` before use.
-- Verification: `node --check`, build, `test:safe` 116/116 + 192/192 green; commits `fc47681fb44e049c3530e5318f490d01af9005cb`, `0e47196dbe0ff89a4352a65e74f4fa439981cefe`, `d9a55a3dafaf15f62af53816cd6e3aa68514d7d3`; live WF02 `active=true hash=aebb18a34975 nodes=33`.
-- Dry execution `136545` final_status `success`: Stage 1C recovery `ok`, `script_words=257`; Stage 2 `enrich_needed=false` and HTTP absent; Output Validator `can_proceed=true`, `word_count=257`, `scene_count=3`; WF-03 Dispatch present, Execute WF-03 absent; WF03 max still `136426`.
-- Existing command stayed `QUEUED`; episode `SCENE_PLAN_READY`, `qc_status=PENDING`, scenes=3, clips=0; outbox pending 6, event `b59cccf2-44c9-40fa-a129-50a64fc3fa8d` still pending. No new episode or render.
+## WF-03 Stage 3 Attempts
+- Target command `cmd_4e239caa-bedd-4f3d-87c8-e73a16e167a3`, episode 1, season 1, 3 scenes. WF03 has no webhook trigger; wrapper uses alias node `When Executed by Another Workflow` and `typeVersion=1`.
+- Before Stage 3: command `QUEUED`, episode `SCENE_PLAN_READY`, clips=0, outbox pending 6 with event `b59cccf2-44c9-40fa-a129-50a64fc3fa8d`.
+- Execution `136560` failed at B1 with `SVARA_DEPS_MISSING: No module named 'snac'`; `245f5e2` added lazy `pip install snac`.
+- Execution `136562` failed at B1 with `SVARA_EMPTY_AUDIO`; `e38bbad` added canonical Svara token-ID prompt, raw-token mapper, sliding SNAC windows, and `2048:4096` decode slice.
+- After `e38bbad`, `gpu stop` and `gpu ensure` returned 200, but Kaggle row stayed `status=starting` with `api_endpoint=null`; Kaggle kernel status is `queued`. Do not re-push or duplicate launch.
 
 ## Active Architecture
 - CPU exposure is a durable pull model: backend enqueues `worker_jobs`; CPU worker claims over outbound HTTPS and posts completion.
@@ -39,11 +28,11 @@
 
 ## Constraints
 - Never force push, print secrets, or modify unrelated dirty primary-repo files.
-- Never build Android locally; verify with GitHub Actions.
-- Do not trigger a full/live episode render or a new episode during WF-02 repair checks.
-- n8n canonical ids are authoritative; update active workflows via deactivate -> PUT -> activate, not `--activeState=fromJson`.
+- Never build Android locally; verify with GitHub Actions. Never inspect/modify AI Assistant or AI App Factory.
+- Do not create a new episode, batch, or render; only re-trigger WF03 on the existing payload after a healthy GPU worker exists.
+- n8n canonical ids are authoritative; update active workflows via deactivate -> PUT -> activate.
 
 ## Pending / Next Steps
-1. Upload the 46 `starter_pack_v1` binaries to `bnaisolution/anime-audio-assets` so seeded metadata URLs resolve.
-2. Stage 2 provider `401` and strict-gate word mismatch are fixed and dry-verified; do not start WF03 or a full render without explicit approval.
-3. On approval, run the real WF02 continuation and confirm command/episode/outbox state plus WF03 execution.
+1. Wait for Kaggle kernel `neerajbehra/anime-gpu-worker-primary` to leave `queued`; verify session active and `/v1/tts/svara` on the worker.
+2. Re-trigger WF03 once on the same 3-scene payload; diagnose the next exact error; collect Svara license, CPU LUFS/cooldown, VFX, media/callback, and Supabase evidence.
+3. Update ledger/learnings with final evidence and report Stage 4 ViMax blockers without starting ViMax.
