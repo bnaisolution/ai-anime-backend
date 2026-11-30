@@ -309,9 +309,17 @@ SVARA_MODEL_ID = os.getenv("SVARA_MODEL_ID", "kenpath/svara-tts-v1")
 SNAC_MODEL_ID = os.getenv("SNAC_MODEL_ID", "hubertsiuzdak/snac_24khz")
 SVARA_LICENSE = "APACHE-2.0"
 SVARA_MIN_FREE_VRAM_MB = int(os.getenv("SVARA_MIN_FREE_VRAM_MB", "3000"))
+SVARA_TOKEN_BASE = 128266
+SVARA_BOS_TOKEN = 128000
+SVARA_START_OF_HUMAN = 128259
+SVARA_END_OF_HUMAN = 128260
+SVARA_START_OF_AI = 128261
+SVARA_END_OF_TURN = 128009
+SVARA_AUDIO_TOKEN = 156939
+SVARA_START_OF_SPEECH = 128257
 TTS_RESULT_CACHE: Dict[str, Dict[str, Any]] = {}
-SVARA_SPEAKER_TAGS = {"svara_hi_male_hero_01": "hindi_male", "svara_hi_female_lead_01": "hindi_female", "svara_hi_narrator_epic_01": "hindi_male"}
-SVARA_EMOTION_TAGS = {"neutral": "neutral", "anger": "angry", "joy": "happy", "sadness": "sad", "fear": "fearful"}
+SVARA_SPEAKER_IDS = {"svara_hi_male_hero_01": "Hindi (Male)", "svara_hi_female_lead_01": "Hindi (Female)", "svara_hi_narrator_epic_01": "Hindi (Male)"}
+SVARA_EMOTION_TAGS = {"neutral": "", "anger": "<anger>", "joy": "<happy>", "sadness": "<sad>", "fear": "<fear>"}
 ANIMATION_DISABLED = False
 IP_ADAPTER_READY = False
 IP_ADAPTER_ERROR: Optional[str] = None
@@ -1034,6 +1042,21 @@ def ensure_svara_dependencies():
         raise HTTPException(status_code=503, detail=("SVARA_DEPS_MISSING: " + str(exc))[:1000])
     return AutoTokenizer, AutoModelForCausalLM, SNAC
 
+def resolve_svara_speaker_id(req):
+    voice_key = (req.voice_id or "").strip().lower()
+    if voice_key in SVARA_SPEAKER_IDS:
+        return SVARA_SPEAKER_IDS[voice_key]
+    language_name = "English" if (req.language or "").lower().startswith("en") else "Hindi"
+    gender = "Female" if ("female" in voice_key or "woman" in voice_key) else "Male"
+    return language_name + " (" + gender + ")"
+
+def build_svara_prompt_ids(tokenizer, text, speaker_id, emotion_tag, device):
+    styled_text = (text + " " + emotion_tag).strip() if emotion_tag else text
+    text_ids = tokenizer(speaker_id + ": " + styled_text, add_special_tokens=False)["input_ids"]
+    prompt_ids = [SVARA_BOS_TOKEN, SVARA_START_OF_HUMAN, SVARA_AUDIO_TOKEN] + text_ids + [SVARA_END_OF_HUMAN, SVARA_END_OF_TURN, SVARA_START_OF_AI, SVARA_START_OF_SPEECH]
+    input_ids = torch.tensor([prompt_ids], dtype=torch.long, device=device)
+    return input_ids, torch.ones_like(input_ids)
+
 def load_svara_engine():
     if "svara" in MODEL_CACHE:
         return MODEL_CACHE["svara"]
@@ -1053,23 +1076,45 @@ def load_svara_engine():
     MODEL_CACHE["svara"] = (tokenizer, model, snac_model, DEVICE_1)
     return MODEL_CACHE["svara"]
 
-def decode_svara_snac_tokens(generated_ids, snac_model, device):
-    audio_code_base_offset = 128266
-    audio_tokens = [int(t) - audio_code_base_offset for t in generated_ids if int(t) >= audio_code_base_offset]
-    num_frames = len(audio_tokens) // 7
-    if num_frames == 0:
-        return None
-    audio_tokens = audio_tokens[: num_frames * 7]
-    codes_0, codes_1, codes_2 = [], [], []
-    for i in range(num_frames):
-        base = i * 7
-        codes_0.append(audio_tokens[base] % 4096)
-        codes_1.extend([(audio_tokens[base + 1] - 4096) % 4096, (audio_tokens[base + 4] - (4 * 4096)) % 4096])
-        codes_2.extend([(audio_tokens[base + 2] - (2 * 4096)) % 4096, (audio_tokens[base + 3] - (3 * 4096)) % 4096, (audio_tokens[base + 5] - (5 * 4096)) % 4096, (audio_tokens[base + 6] - (6 * 4096)) % 4096])
-    codes = [torch.tensor(codes_0, dtype=torch.long, device=device).unsqueeze(0), torch.tensor(codes_1, dtype=torch.long, device=device).unsqueeze(0), torch.tensor(codes_2, dtype=torch.long, device=device).unsqueeze(0)]
+def decode_svara_snac_window(window, snac_model, device):
+    frame_count = len(window) // 7
+    if frame_count <= 0:
+        return np.zeros(0, dtype=np.float32)
+    frame = torch.tensor(window[: frame_count * 7], dtype=torch.long, device=device).view(frame_count, 7)
+    codes = [frame[:, 0].unsqueeze(0), frame[:, [1, 4]].reshape(1, -1), frame[:, [2, 3, 5, 6]].reshape(1, -1)]
     with torch.inference_mode():
-        audio_hat = snac_model.decode(codes)
-    return audio_hat.squeeze().cpu().numpy()
+        audio = snac_model.decode(codes)
+        if isinstance(audio, (list, tuple)):
+            audio = audio[0]
+        if audio.ndim == 3:
+            audio = audio[:, :, 2048:4096] if audio.shape[-1] >= 4096 else audio
+        else:
+            audio = audio.reshape(1, 1, -1)
+    return audio.detach().float().cpu().numpy().reshape(-1)
+
+def decode_svara_snac_tokens(generated_ids, snac_model, device):
+    codes = []
+    good = 0
+    audio_token_limit = SVARA_TOKEN_BASE + (7 * 4096)
+    for raw_token in generated_ids:
+        token_id = int(raw_token)
+        if token_id < SVARA_TOKEN_BASE or token_id >= audio_token_limit:
+            continue
+        code_id = token_id - SVARA_TOKEN_BASE - ((good % 7) * 4096)
+        if code_id <= 0 or code_id > 4096:
+            continue
+        codes.append(code_id)
+        good += 1
+    if len(codes) < 28:
+        return None
+    chunks = []
+    for start in range(0, len(codes) - 27, 7):
+        chunk = decode_svara_snac_window(codes[start:start + 28], snac_model, device)
+        if chunk.size:
+            chunks.append(chunk)
+    if not chunks:
+        return None
+    return np.concatenate(chunks)
 
 def run_svara_tts_job(req):
     text = (req.text or "").strip()
@@ -1082,13 +1127,12 @@ def run_svara_tts_job(req):
         begin_job()
         try:
             tokenizer, model, snac_model, device = load_svara_engine()
-            speaker_tag = (req.speaker_tag or SVARA_SPEAKER_TAGS.get(req.voice_id) or "hindi_male").strip()
-            emotion_tag = SVARA_EMOTION_TAGS.get((req.emotion or "neutral").lower().strip(), "neutral")
-            prompt = f"{speaker_tag} ({emotion_tag}): {text}"
-            inputs = tokenizer(prompt, return_tensors="pt").to(device)
+            speaker_id = resolve_svara_speaker_id(req)
+            emotion_tag = SVARA_EMOTION_TAGS.get((req.emotion or "neutral").lower().strip(), "")
+            input_ids, attention_mask = build_svara_prompt_ids(tokenizer, text, speaker_id, emotion_tag, device)
             with torch.inference_mode():
-                output_ids = model.generate(**inputs, max_new_tokens=1200, do_sample=True, temperature=0.65, top_p=0.9, repetition_penalty=1.1)
-            generated_ids = output_ids[0][inputs["input_ids"].shape[1]:].tolist()
+                output_ids = model.generate(input_ids=input_ids, attention_mask=attention_mask, max_new_tokens=1200, do_sample=True, temperature=0.65, top_p=0.9, repetition_penalty=1.1)
+            generated_ids = output_ids[0][input_ids.shape[1]:].tolist()
             waveform = decode_svara_snac_tokens(generated_ids, snac_model, device)
             if waveform is None or len(waveform) <= 100:
                 raise HTTPException(status_code=500, detail="SVARA_EMPTY_AUDIO")
