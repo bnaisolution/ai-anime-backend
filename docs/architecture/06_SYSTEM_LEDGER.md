@@ -6,6 +6,7 @@
 - Contract repair commit: `c451569b8f668362d8c6c335f4039ab44b4d6781`.
 - Repaired: `REAL_HUMAN` + `ANIMATEDIFF` compatibility guard, worker route tests for durable pull queue, WF-03 cast select, tenant schema version 5, WF-02 `inter_act_delay_ms: 12000`, and WF-03 recent-audio HTTP error callback path.
 - Verification in temp worktree: `npm run build` green; `npm run test:safe` green; static suite 192/192. Primary backend dirty files were not touched.
+- Pushed to `origin/main` as `f665ec442de25c3d8cb896ecdc84c7eb8e384ed6`; remote SHA verified.
 
 ## Current Heads & Dirty Boundaries
 - Backend primary: `feat/p1-wiring` @ `8349ab6`; dirty docs/env/gateway/test files preserved.
@@ -25,7 +26,6 @@
 - n8n canonical ids are authoritative; update active workflows via deactivate -> PUT -> activate, not `--activeState=fromJson`.
 
 ## Pending / Next Steps
-1. Push backend `opencode/main-sync-backend` to `origin/main` and verify remote SHA.
-2. Sync CPU worker from `origin/main` using an isolated worktree; keep Phase-A audio code and add only remediation VFX hunks/files.
-3. Add migration `030` for `bgm_library.license_url` and `sfx_library.license_url`, then seed CC0 starter pack and verify counts 16/37/46.
-4. Import/update canonical n8n WF-02 and WF-03 from repo JSON, preserve active flags, and verify live node hashes.
+1. Sync CPU worker from `origin/main` using an isolated worktree; keep Phase-A audio code and add only remediation VFX hunks/files.
+2. Add migration `030` for `bgm_library.license_url` and `sfx_library.license_url`, then seed CC0 starter pack and verify counts 16/37/46.
+3. Import/update canonical n8n WF-02 and WF-03 from repo JSON, preserve active flags, and verify live node hashes.
