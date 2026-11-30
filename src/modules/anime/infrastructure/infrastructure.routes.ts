@@ -1139,12 +1139,19 @@ def run_svara_tts_job(req):
                 wav_file.setsampwidth(2)
                 wav_file.setframerate(24000)
                 wav_file.writeframes(np.int16(np.clip(waveform, -1.0, 1.0) * 32767).tobytes())
-            telegram = upload_media_to_telegram(wav_path, "Svara " + (req.request_id or "")[:80], req.telegram_upload)
+            file_size = os.path.getsize(wav_path) if os.path.exists(wav_path) else int(len(waveform) * 2)
+            tg = req.telegram_upload
+            upload_enabled = bool(tg and tg.enabled)
+            if not upload_enabled and (DEFAULT_TG_BOT_TOKEN and DEFAULT_TG_CHAT_ID):
+                tg = TelegramUploadConfig(enabled=True, bot_token=DEFAULT_TG_BOT_TOKEN, chat_id=DEFAULT_TG_CHAT_ID, stream_bridge_url=DEFAULT_STREAM_BRIDGE)
+                upload_enabled = True
+            telegram = upload_media_to_telegram(wav_path, "Svara " + (req.request_id or "")[:80], tg) if upload_enabled else {"file_id": None, "telegram_url": None}
             if os.path.exists(wav_path):
                 os.unlink(wav_path)
-            if not telegram.get("telegram_url"):
+            audio_url = telegram.get("telegram_url")
+            if upload_enabled and not audio_url:
                 raise HTTPException(status_code=502, detail="TELEGRAM_UPLOAD_FAILED")
-            result = {"ok": True, "engine": "svara", "license": SVARA_LICENSE, "language": "en" if (req.language or "").lower().startswith("en") else "hi", "duration_sec": round(len(waveform) / 24000.0, 2), "audio_url": telegram["telegram_url"], "file_size_bytes": int(len(waveform) * 2), "request_id": req.request_id, "telegram_file_id": telegram.get("file_id"), "tg_file_id": telegram.get("file_id")}
+            result = {"ok": True, "engine": "svara", "license": SVARA_LICENSE, "language": "en" if (req.language or "").lower().startswith("en") else "hi", "duration_sec": round(len(waveform) / 24000.0, 2), "audio_url": audio_url, "file_size_bytes": file_size, "request_id": req.request_id, "telegram_file_id": telegram.get("file_id"), "tg_file_id": telegram.get("file_id")}
             TTS_RESULT_CACHE[cache_key] = result
             return result
         except HTTPException:
