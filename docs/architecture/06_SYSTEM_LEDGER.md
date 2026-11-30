@@ -19,7 +19,10 @@
 - Malformed/truncated repair output falls back to the original script with `stage1_recovery` metadata; no `Unexpected end of JSON input` is thrown.
 - Replayed execution inputs: acts=1, beats=5, beat_orders=[1,2,3,4,5], recovery reason `ok`; truncated/missing-input simulations used original fallback.
 - Verification: `npm run build` green, `test:safe` 192/192 after contract marker restore.
-- WF02 repo hash changed to `59b96671da27`; live re-import pending until commit/push.
+- WF02 repo hash changed to `59b96671da27`; live WF02 re-imported and restored to `active=true` with that hash after dry-checks.
+- Retry 136536 reached `Stage 1C Restore Beats` successfully: recovery reason `ok`, acts=1, beats=5, beat_orders=[1,2,3,4,5]. It then failed at Stage 2 enrichment with `401 AUTH_INVALID: Unsupported LLM provider`; WF03 executions=0.
+- Retry 136537 bypassed Stage 2 enrichment in-memory only; Stage 1C succeeded, then `Output Validator` failed with `S1E1_STRICT_GATE_FAILED: screenplay_words=795, expected=220..264`; WF03 dispatch not reached, WF03 executions=0.
+- Existing command stayed `QUEUED`; episode stayed `SCRIPT_DRAFT` with scenes=3, clips=0, outbox_pending=6. No new episode, render, or WF03 execution was started.
 
 ## Active Architecture
 - CPU exposure is a durable pull model: backend enqueues `worker_jobs`; CPU worker claims over outbound HTTPS and posts completion.
@@ -35,5 +38,5 @@
 
 ## Pending / Next Steps
 1. Upload the 46 `starter_pack_v1` binaries to `bnaisolution/anime-audio-assets` so seeded metadata URLs resolve.
-2. Run the existing-command WF-02 dry-check up to WF03 dispatch; do not start a full render without explicit approval.
+2. Fix the separate Stage 2 enrichment provider `401` and screenplay strict-gate word mismatch before retrying WF02 to WF03; do not start a full render without explicit approval.
 3. Confirm n8n executions after the next authorized real run.
