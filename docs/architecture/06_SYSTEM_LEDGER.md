@@ -1,30 +1,25 @@
 # SYSTEM STATE LEDGER (Single Source of Truth)
 
 ## 2026-11-30 Current Snapshot
-- Worktree `/tmp/opencode/backend-main-merge` on `opencode/main-sync-backend`; Stage 3 commits: `04da642` Svara endpoint, `245f5e2` SNAC install, `e38bbad` canonical Svara prompt/SNAC decode.
-- Primary backend stays on `feat/p1-wiring` @ `8349ab6`; dirty files preserved. CPU primary stays on `remediation/2026-11-23` @ `093d921`; dirty files preserved. CPU `origin/main` is `fe667671`.
-- Modified Stage 3 files: `src/modules/anime/infrastructure/infrastructure.routes.ts`, `test/static/gpu.worker.static.test.js`; WF03 repo/live hash `219eb4ae050d`, active=true, 55 nodes.
-- Verification: build green, `test:safe` 116/116 + 193/193, generated Kaggle Python compiles, 14 WF03 JS code blocks compile, no MMS/Edge/Supertonic fallback.
-- Live backend image `anime-backend:e38bbad`, container `ai-backend`, network `ec2-user_default`, alias `backend`; `/health` returns `{"status":"ok"}`.
-- No secret values printed; no new episode, batch, or full render started.
+- Worktree `/tmp/opencode/backend-main-merge` on `opencode/main-sync-backend`; `origin/main` advanced to `9bbbaf3` with P2/Stage 4 code. Earlier Stage 3 commits: `04da642`, `245f5e2`, `e38bbad`; docs `80e20f8`.
+- Primary backend stays on `feat/p1-wiring` @ `8349ab6`; dirty files preserved. CPU primary stays on `remediation/2026-11-23` @ `093d921`; dirty files preserved. CPU `origin/main` `fe667671`.
+- Stage 3 files: `src/modules/anime/infrastructure/infrastructure.routes.ts`, `test/static/gpu.worker.static.test.js`; WF03 repo/live hash `219eb4ae050d`, active=true, 55 nodes. No WF03 re-trigger after `e38bbad`.
+- Stage 4/P2 files: `stageProviderPolicy.ts`, `anime.env.ts`, `workflowGateway.routes.ts`, `callbacks.handler.ts`, `supervisor.service.ts`, `platform.routes.ts`, `config/prometheus/anime-stage-alerts.yml`, WF03/WF11 JSON, new P2 tests.
+- Verification: `npm run build` green; `test:safe` 116/116 + 197/197; `test:regression` 22/22; P2 unit 5/5; WF03/WF11 JSON parses and 17 embedded code blocks compile.
+- Validation symlinks: `/tmp/opencode/backend-main-merge/node_modules`, `/tmp/opencode/ai-anime-android`, `/tmp/opencode/ai-cpu-worker`, `/tmp/opencode/anime-cpu-worker`. `node_modules` is untracked; never stage it.
+- Live backend image remains `anime-backend:e38bbad`; `9bbbaf3` code is committed/pushed but not rebuilt into a new live image.
+- No secret values printed; no new episode, batch, render, or ViMax execution started.
 
-## WF-02 Repair (verified)
-- Stage 1C prefers executed Stage 1A output, tolerates malformed repair JSON, and never overrides a valid original script.
-- Stage 2 root cause was `If Stage 2 Enrich Needed` missing `value2: true`; backend now fails closed on missing LLM provider. Strict gate stays `220..264`; restored `act_text` is clamped and `ctx` is defined before use.
-- Dry execution `136545` passed: `script_words=257`, `scene_count=3`, `can_proceed=true`, WF03 dispatch present but Execute WF-03 absent. Existing command stayed `QUEUED`; episode `SCENE_PLAN_READY`, scenes=3, clips=0.
+## WF-02/WF-03 Runtime Evidence
+- WF02 dry execution `136545`: `script_words=257`, `scene_count=3`, `can_proceed=true`; command stayed `QUEUED`, episode `SCENE_PLAN_READY`, clips=0.
+- Stage 3 execution `136560` failed `SVARA_DEPS_MISSING`; `136562` failed `SVARA_EMPTY_AUDIO`; `e38bbad` applied canonical Svara prompt/SNAC decode fix but is unverified at runtime.
+- Kaggle kernel `neerajbehra/anime-gpu-worker-primary` remains `queued` with no failure message; `kaggle_sessions.status=starting`, `api_endpoint=null`. Do not re-push or duplicate launch.
 
-## WF-03 Stage 3 Attempts
-- Target command `cmd_4e239caa-bedd-4f3d-87c8-e73a16e167a3`, episode 1, season 1, 3 scenes. WF03 has no webhook trigger; wrapper uses alias node `When Executed by Another Workflow` and `typeVersion=1`.
-- Before Stage 3: command `QUEUED`, episode `SCENE_PLAN_READY`, clips=0, outbox pending 6 with event `b59cccf2-44c9-40fa-a129-50a64fc3fa8d`.
-- Execution `136560` failed at B1 with `SVARA_DEPS_MISSING: No module named 'snac'`; `245f5e2` added lazy `pip install snac`.
-- Execution `136562` failed at B1 with `SVARA_EMPTY_AUDIO`; `e38bbad` added canonical Svara token-ID prompt, raw-token mapper, sliding SNAC windows, and `2048:4096` decode slice.
-- After `e38bbad`, `gpu stop` and `gpu ensure` returned 200, but Kaggle row stayed `status=starting` with `api_endpoint=null`; Kaggle kernel status is `queued`. Do not re-push or duplicate launch.
-
-## Active Architecture
-- CPU exposure is a durable pull model: backend enqueues `worker_jobs`; CPU worker claims over outbound HTTPS and posts completion.
-- Canonical n8n workflows route database/provider traffic through the backend gateway and CPU traffic through the worker gateway.
-- Tenant schema source of truth is `src/modules/anime/tenant/tenantSchema.ts`, currently version 5.
-- WF-03 uses explicit VFX fields, async CPU jobs, and error callbacks on HTTP failure paths.
+## Stage 4/P2 Implementation
+- Added stage/provider policy with default-off `STAGE_PROVIDER_POLICY`, low-cardinality stage metrics, callback/scene-count/duplicate metrics, media attempt denominator, GPU queue gauges, and Prometheus alert rules.
+- WF03 now passes `first_frame_url`/`last_frame_url` into CPU manifest only; no GPU-cost-increasing interpolation enabled.
+- WF11 advanced QC checks are default off via `QC_ADVANCED_ENABLED` + per-check flags; missing metadata never fails QC.
+- Repo workflow changes are not imported live; live WF03 hash remains `219eb4ae050d`.
 
 ## Constraints
 - Never force push, print secrets, or modify unrelated dirty primary-repo files.
@@ -33,6 +28,6 @@
 - n8n canonical ids are authoritative; update active workflows via deactivate -> PUT -> activate.
 
 ## Pending / Next Steps
-1. Wait for Kaggle kernel `neerajbehra/anime-gpu-worker-primary` to leave `queued`; verify session active and `/v1/tts/svara` on the worker.
-2. Re-trigger WF03 once on the same 3-scene payload; diagnose the next exact error; collect Svara license, CPU LUFS/cooldown, VFX, media/callback, and Supabase evidence.
-3. Update ledger/learnings with final evidence and report Stage 4 ViMax blockers without starting ViMax.
+1. Wait for Kaggle kernel to leave `queued`; verify session active, worker `/health`, and `/v1/tts/svara`.
+2. Re-trigger WF03 once on the same 3-scene payload; if repo workflows are imported first, update the trigger hash assertion.
+3. Rebuild/redeploy `9bbbaf3`, import WF03/WF11 when approved, then finalize Stage 3 and Stage 4 evidence.
