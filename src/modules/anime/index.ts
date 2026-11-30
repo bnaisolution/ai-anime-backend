@@ -29,6 +29,7 @@ import { registerAnimeReadsRoutes } from './reads/reads.routes';
 import { registerAnimeHealthRoutes } from './routes/health.routes';
 import { registerAnimeDevicesRoutes } from './system/devices.routes';
 import { registerAnimeWorkflowGatewayRoutes } from './internal/workflowGateway.routes';
+import { registerAnimeAudioFetchRoutes } from './internal/audioFetch.routes';
 import { registerAnimeWorkflowCallbackRoutes } from './internal/workflowCallback.routes';
 import { registerAnimeWorkflowWorkerRoutes } from './internal/workflowWorker.routes';
 import { registerAnimeObservabilityRoutes } from './observability/observability.routes';
@@ -153,6 +154,7 @@ export async function registerAnimeRoutes(app: FastifyInstance): Promise<void> {
   await app.register(registerAnimeStorageRoutes);
   await app.register(registerAnimeHealthRoutes);
   await app.register(registerAnimeWorkflowGatewayRoutes);
+  await app.register(registerAnimeAudioFetchRoutes);
   await app.register(registerAnimeWorkflowCallbackRoutes);
   await app.register(registerAnimeWorkflowWorkerRoutes);
   await app.register(registerAnimeAdminWorkflowRoutes);
