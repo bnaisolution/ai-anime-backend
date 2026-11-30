@@ -220,6 +220,7 @@ import asyncio
 import threading
 import tempfile
 import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Dict, Any, Optional
@@ -1016,6 +1017,23 @@ class SvaraTtsRequest(BaseModel):
     request_id: str = ""
     telegram_upload: Optional[TelegramUploadConfig] = None
 
+def ensure_svara_dependencies():
+    try:
+        from transformers import AutoTokenizer, AutoModelForCausalLM
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=("SVARA_DEPS_MISSING: " + str(exc))[:1000])
+    try:
+        from snac import SNAC
+    except ImportError:
+        try:
+            subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "snac"])
+            from snac import SNAC
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=("SVARA_DEPS_INSTALL_FAILED: " + str(exc))[:1000])
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=("SVARA_DEPS_MISSING: " + str(exc))[:1000])
+    return AutoTokenizer, AutoModelForCausalLM, SNAC
+
 def load_svara_engine():
     if "svara" in MODEL_CACHE:
         return MODEL_CACHE["svara"]
@@ -1024,11 +1042,7 @@ def load_svara_engine():
     free_vram, _ = torch.cuda.mem_get_info(DEVICE_1)
     if free_vram < SVARA_MIN_FREE_VRAM_MB * 1024 * 1024:
         raise HTTPException(status_code=503, detail="SVARA_GPU_VRAM_INSUFFICIENT")
-    try:
-        from transformers import AutoTokenizer, AutoModelForCausalLM
-        from snac import SNAC
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail=("SVARA_DEPS_MISSING: " + str(exc))[:1000])
+    AutoTokenizer, AutoModelForCausalLM, SNAC = ensure_svara_dependencies()
     try:
         tokenizer = AutoTokenizer.from_pretrained(SVARA_MODEL_ID)
         model = AutoModelForCausalLM.from_pretrained(SVARA_MODEL_ID, torch_dtype=torch.float16, low_cpu_mem_usage=True).to(DEVICE_1)
