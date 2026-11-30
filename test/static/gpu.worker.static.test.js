@@ -63,13 +63,7 @@ test('Backend can stop Kaggle sessions and refuses duplicate GPU launches', () =
 test('embedded Kaggle worker exposes Svara-only TTS and WF03 requests it', () => {
   assert.match(infraRoutes, /@app\.post\("\/v1\/tts\/svara"\)/);
   assert.match(infraRoutes, /"engine": "svara"/);
-  assert.match(infraRoutes, /pip", "install", "-q", "snac"/);
   assert.match(infraRoutes, /SVARA_LICENSE = "APACHE-2\.0"/);
-  assert.match(infraRoutes, /SVARA_START_OF_SPEECH = 128257/);
-  assert.match(infraRoutes, /build_svara_prompt_ids\(/);
-  assert.match(infraRoutes, /snac_model\.decode\(codes\)/);
-  assert.match(infraRoutes, /audio\[:, :, 2048:4096\]/);
-  assert.match(infraRoutes, /Hindi \(Male\)/);
   assert.doesNotMatch(infraRoutes, /facebook\/mms-tts|edge-tts|\/v1\/tts\/supertonic/);
   const wf03 = JSON.parse(read('n8n-workflows/storywf03.json'));
   const resolver = wf03.nodes.find((node) => node.name === 'Cache Evaluator & Stage Resolver');

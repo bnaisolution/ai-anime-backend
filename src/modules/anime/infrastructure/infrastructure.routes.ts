@@ -223,6 +223,8 @@ from typing import Dict, Any, Optional
 import torch
 import requests
 import urllib.request
+import wave
+import numpy as np
 from PIL import Image
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
@@ -299,6 +301,13 @@ GPU_0_LOCK = threading.Lock()
 GPU_1_LOCK = threading.Lock()
 GPU_JOB_LOCK = threading.Lock()
 MODEL_CACHE: Dict[str, Any] = {}
+SVARA_MODEL_ID = os.getenv("SVARA_MODEL_ID", "kenpath/svara-tts-v1")
+SNAC_MODEL_ID = os.getenv("SNAC_MODEL_ID", "hubertsiuzdak/snac_24khz")
+SVARA_LICENSE = "APACHE-2.0"
+SVARA_MIN_FREE_VRAM_MB = int(os.getenv("SVARA_MIN_FREE_VRAM_MB", "3000"))
+TTS_RESULT_CACHE: Dict[str, Dict[str, Any]] = {}
+SVARA_SPEAKER_TAGS = {"svara_hi_male_hero_01": "hindi_male", "svara_hi_female_lead_01": "hindi_female", "svara_hi_narrator_epic_01": "hindi_male"}
+SVARA_EMOTION_TAGS = {"neutral": "neutral", "anger": "angry", "joy": "happy", "sadness": "sad", "fear": "fearful"}
 ANIMATION_DISABLED = False
 IP_ADAPTER_READY = False
 IP_ADAPTER_ERROR: Optional[str] = None
@@ -993,6 +1002,104 @@ def execute_video_assembly_job(job_id: str, req: VideoAssemblyRequest) -> Dict[s
         notify_n8n_webhook(req.callback_url, err_payload)
         raise exc
 
+class SvaraTtsRequest(BaseModel):
+    text: str
+    voice_id: str = "svara_hi_male_hero_01"
+    speaker_tag: str = "hindi_male"
+    language: str = "hi"
+    emotion: str = "neutral"
+    pitch_multiplier: float = 1.0
+    rate_multiplier: float = 1.0
+    request_id: str = ""
+    telegram_upload: Optional[TelegramUploadConfig] = None
+
+def load_svara_engine():
+    if "svara" in MODEL_CACHE:
+        return MODEL_CACHE["svara"]
+    if not torch.cuda.is_available():
+        raise HTTPException(status_code=503, detail="SVARA_CUDA_REQUIRED")
+    free_vram, _ = torch.cuda.mem_get_info(DEVICE_1)
+    if free_vram < SVARA_MIN_FREE_VRAM_MB * 1024 * 1024:
+        raise HTTPException(status_code=503, detail="SVARA_GPU_VRAM_INSUFFICIENT")
+    try:
+        from transformers import AutoTokenizer, AutoModelForCausalLM
+        from snac import SNAC
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=("SVARA_DEPS_MISSING: " + str(exc))[:1000])
+    try:
+        tokenizer = AutoTokenizer.from_pretrained(SVARA_MODEL_ID)
+        model = AutoModelForCausalLM.from_pretrained(SVARA_MODEL_ID, torch_dtype=torch.float16, low_cpu_mem_usage=True).to(DEVICE_1)
+        model.eval()
+        snac_model = SNAC.from_pretrained(SNAC_MODEL_ID).eval().to(DEVICE_1)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=("SVARA_MODEL_LOAD_FAILED: " + str(exc))[:1000])
+    MODEL_CACHE["svara"] = (tokenizer, model, snac_model, DEVICE_1)
+    return MODEL_CACHE["svara"]
+
+def decode_svara_snac_tokens(generated_ids, snac_model, device):
+    audio_code_base_offset = 128266
+    audio_tokens = [int(t) - audio_code_base_offset for t in generated_ids if int(t) >= audio_code_base_offset]
+    num_frames = len(audio_tokens) // 7
+    if num_frames == 0:
+        return None
+    audio_tokens = audio_tokens[: num_frames * 7]
+    codes_0, codes_1, codes_2 = [], [], []
+    for i in range(num_frames):
+        base = i * 7
+        codes_0.append(audio_tokens[base] % 4096)
+        codes_1.extend([(audio_tokens[base + 1] - 4096) % 4096, (audio_tokens[base + 4] - (4 * 4096)) % 4096])
+        codes_2.extend([(audio_tokens[base + 2] - (2 * 4096)) % 4096, (audio_tokens[base + 3] - (3 * 4096)) % 4096, (audio_tokens[base + 5] - (5 * 4096)) % 4096, (audio_tokens[base + 6] - (6 * 4096)) % 4096])
+    codes = [torch.tensor(codes_0, dtype=torch.long, device=device).unsqueeze(0), torch.tensor(codes_1, dtype=torch.long, device=device).unsqueeze(0), torch.tensor(codes_2, dtype=torch.long, device=device).unsqueeze(0)]
+    with torch.inference_mode():
+        audio_hat = snac_model.decode(codes)
+    return audio_hat.squeeze().cpu().numpy()
+
+def run_svara_tts_job(req):
+    text = (req.text or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="SVARA_TEXT_REQUIRED")
+    cache_key = "|".join([req.request_id or "", req.voice_id or "", req.language or "", req.emotion or "", str(len(text))])
+    if cache_key in TTS_RESULT_CACHE:
+        return TTS_RESULT_CACHE[cache_key]
+    with GPU_JOB_LOCK:
+        begin_job()
+        try:
+            tokenizer, model, snac_model, device = load_svara_engine()
+            speaker_tag = (req.speaker_tag or SVARA_SPEAKER_TAGS.get(req.voice_id) or "hindi_male").strip()
+            emotion_tag = SVARA_EMOTION_TAGS.get((req.emotion or "neutral").lower().strip(), "neutral")
+            prompt = f"{speaker_tag} ({emotion_tag}): {text}"
+            inputs = tokenizer(prompt, return_tensors="pt").to(device)
+            with torch.inference_mode():
+                output_ids = model.generate(**inputs, max_new_tokens=1200, do_sample=True, temperature=0.65, top_p=0.9, repetition_penalty=1.1)
+            generated_ids = output_ids[0][inputs["input_ids"].shape[1]:].tolist()
+            waveform = decode_svara_snac_tokens(generated_ids, snac_model, device)
+            if waveform is None or len(waveform) <= 100:
+                raise HTTPException(status_code=500, detail="SVARA_EMPTY_AUDIO")
+            wav_path = os.path.join(tempfile.gettempdir(), "svara_" + uuid.uuid4().hex + ".wav")
+            with wave.open(wav_path, "wb") as wav_file:
+                wav_file.setnchannels(1)
+                wav_file.setsampwidth(2)
+                wav_file.setframerate(24000)
+                wav_file.writeframes(np.int16(np.clip(waveform, -1.0, 1.0) * 32767).tobytes())
+            telegram = upload_media_to_telegram(wav_path, "Svara " + (req.request_id or "")[:80], req.telegram_upload)
+            if os.path.exists(wav_path):
+                os.unlink(wav_path)
+            if not telegram.get("telegram_url"):
+                raise HTTPException(status_code=502, detail="TELEGRAM_UPLOAD_FAILED")
+            result = {"ok": True, "engine": "svara", "license": SVARA_LICENSE, "language": "en" if (req.language or "").lower().startswith("en") else "hi", "duration_sec": round(len(waveform) / 24000.0, 2), "audio_url": telegram["telegram_url"], "file_size_bytes": int(len(waveform) * 2), "request_id": req.request_id, "telegram_file_id": telegram.get("file_id"), "tg_file_id": telegram.get("file_id")}
+            TTS_RESULT_CACHE[cache_key] = result
+            return result
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=("SVARA_TTS_FAILED: " + str(exc))[:1000])
+        finally:
+            end_job()
+
+@app.post("/v1/tts/svara")
+async def svara_tts_endpoint(req: SvaraTtsRequest, _: None = Depends(require_session_token)):
+    return await asyncio.to_thread(run_svara_tts_job, req)
+
 @app.post("/v1/generate-image")
 async def generate_image_endpoint(req: GenerateImageRequest, _: None = Depends(require_session_token)):
     job_id = f"img_{req.project_id[:6]}_{uuid.uuid4().hex[:6]}"
@@ -1036,7 +1143,7 @@ async def health():
         active_jobs = ACTIVE_JOBS
         idle_seconds = int(time.time() - LAST_ACTIVITY_TS)
         uptime_seconds = int(time.time() - STARTED_AT)
-    return {"ok": True, "slot": SESSION_SLOT, "tunnel_url": PUBLIC_TUNNEL_URL, "tunnel_registered": TUNNEL_REGISTERED, "tunnel_last_error": TUNNEL_LAST_ERROR, "animation_disabled": ANIMATION_DISABLED, "sdxl_prewarmed": "sdxl_lightning" in MODEL_CACHE, "animatediff_prewarmed": "animatediff" in MODEL_CACHE, "ip_adapter_ready": IP_ADAPTER_READY, "ip_adapter_error": IP_ADAPTER_ERROR, "animatediff_ip_adapter_ready": ANIM_IP_ADAPTER_READY, "animatediff_ip_adapter_error": ANIM_IP_ADAPTER_ERROR, "prewarm_error": PREWARM_ERROR, "animation_prewarm_error": ANIMATION_PREWARM_ERROR, "model_paths": MODEL_PATHS, "gpu_count": torch.cuda.device_count() if torch.cuda.is_available() else 0, "active_jobs": active_jobs, "idle_seconds": idle_seconds, "uptime_seconds": uptime_seconds, "idle_shutdown_seconds": WORKER_IDLE_SHUTDOWN_SECONDS, "max_lifetime_seconds": WORKER_MAX_LIFETIME_SECONDS}
+    return {"ok": True, "slot": SESSION_SLOT, "tunnel_url": PUBLIC_TUNNEL_URL, "tunnel_registered": TUNNEL_REGISTERED, "tunnel_last_error": TUNNEL_LAST_ERROR, "animation_disabled": ANIMATION_DISABLED, "sdxl_prewarmed": "sdxl_lightning" in MODEL_CACHE, "animatediff_prewarmed": "animatediff" in MODEL_CACHE, "svara_loaded": "svara" in MODEL_CACHE, "ip_adapter_ready": IP_ADAPTER_READY, "ip_adapter_error": IP_ADAPTER_ERROR, "animatediff_ip_adapter_ready": ANIM_IP_ADAPTER_READY, "animatediff_ip_adapter_error": ANIM_IP_ADAPTER_ERROR, "prewarm_error": PREWARM_ERROR, "animation_prewarm_error": ANIMATION_PREWARM_ERROR, "model_paths": MODEL_PATHS, "gpu_count": torch.cuda.device_count() if torch.cuda.is_available() else 0, "active_jobs": active_jobs, "idle_seconds": idle_seconds, "uptime_seconds": uptime_seconds, "idle_shutdown_seconds": WORKER_IDLE_SHUTDOWN_SECONDS, "max_lifetime_seconds": WORKER_MAX_LIFETIME_SECONDS}
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request, exc):
