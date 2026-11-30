@@ -24,14 +24,28 @@ function contentHash(sourceId: string): string {
   return createHash('sha256').update(sourceId).digest('hex');
 }
 
-async function insertMissing(table: 'bgm_library' | 'sfx_library', source: string, nameColumn: string, rows: any[]): Promise<number> {
-  const { data, error } = await animeSupabase.from(table).select(`id,${nameColumn}`).eq('source', source);
+async function upsertByName(table: 'bgm_library' | 'sfx_library', source: string, nameColumn: string, rows: any[]): Promise<number> {
+  const names = rows.map((row) => String(row[nameColumn]));
+  const { data, error } = await animeSupabase.from(table).select(`id,${nameColumn}`).in(nameColumn, names);
   if (error) throw new AnimeError({ code: AnimeErrorCode.INTERNAL, message: `Starter pack ${table} lookup failed.` });
-  const existing = new Set((data || []).map((row: any) => String(row[nameColumn])));
+  const existing = new Map((data || []).map((row: any) => [String(row[nameColumn]), String(row.id)]));
   const missing = rows.filter((row) => !existing.has(String(row[nameColumn])));
-  if (missing.length === 0) return 0;
-  const insertResult = await animeSupabase.from(table).insert(missing);
-  if (insertResult.error) throw new AnimeError({ code: AnimeErrorCode.INTERNAL, message: `Starter pack ${table} seed failed.` });
+  if (missing.length > 0) {
+    const insertResult = await animeSupabase.from(table).insert(missing);
+    if (insertResult.error) throw new AnimeError({ code: AnimeErrorCode.INTERNAL, message: `Starter pack ${table} seed failed.` });
+  }
+  for (const row of rows) {
+    const id = existing.get(String(row[nameColumn]));
+    if (!id) continue;
+    const { error: updateError } = await animeSupabase.from(table).update({
+      file_url: row.file_url,
+      source: row.source,
+      license: row.license,
+      license_url: row.license_url,
+      attribution_required: row.attribution_required,
+    }).eq('id', id);
+    if (updateError) throw new AnimeError({ code: AnimeErrorCode.INTERNAL, message: `Starter pack ${table} update failed.` });
+  }
   return missing.length;
 }
 
@@ -114,8 +128,8 @@ export async function seedStarterPack(): Promise<{ version: string; bgm_inserted
     })),
   ];
 
-  const bgmInserted = await insertMissing('bgm_library', source, 'track_name', bgmRows);
-  const sfxInserted = await insertMissing('sfx_library', source, 'sfx_name', sfxRows);
+  const bgmInserted = await upsertByName('bgm_library', source, 'track_name', bgmRows);
+  const sfxInserted = await upsertByName('sfx_library', source, 'sfx_name', sfxRows);
   const upsert = await animeSupabase
     .from('audio_library_items')
     .upsert(libraryRows, { onConflict: 'source,source_id' });

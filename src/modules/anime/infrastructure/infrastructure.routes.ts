@@ -1126,6 +1126,7 @@ if __name__ == "__main__":
 }
 
 const KAGGLE_SESSION_MAX_AGE_MS = Math.max(60 * 60 * 1000, Number(process.env.KAGGLE_SESSION_MAX_AGE_MS || 12 * 60 * 60 * 1000));
+const KAGGLE_QUEUE_TIMEOUT_MS = Math.max(60_000, Number(process.env.KAGGLE_QUEUE_TIMEOUT_MS || 4 * 60 * 1000));
 
 function isKaggleApiToken(value: string): boolean {
   return /^KGAT_/i.test(value.trim());
@@ -1289,6 +1290,13 @@ export interface KaggleEnsureResult {
   reason: string;
 }
 
+function isCustomGpuConfigured(routing: Record<string, any>): string | null {
+  const customGpu = asRecord(routing.custom_gpu);
+  const endpoint = String(customGpu.worker_url || customGpu.api_endpoint || routing.api_endpoint || '').trim();
+  if (endpoint) return endpoint;
+  return null;
+}
+
 function isAllowedWorkerEndpoint(endpoint: string): boolean {
   try {
     const url = new URL(String(endpoint || ''));
@@ -1406,9 +1414,9 @@ export async function stopAllKaggleWorkersForUser(
 export async function ensureKaggleWorkerForUser(userId: string, tenantId?: string | null): Promise<KaggleEnsureResult> {
   const hydrated = await svc.getHydratedInfrastructureForUser(userId, tenantId ?? undefined);
   const routing = asRecord(hydrated.gpu_routing);
-  const customGpu = asRecord(routing.custom_gpu);
-  if (customGpu.enabled && customGpu.worker_url) {
-    return { status: 'custom_gpu', endpoint: String(customGpu.worker_url), deployed: false, reason: 'Custom GPU worker is configured.' };
+  const customEndpoint = isCustomGpuConfigured(routing);
+  if (customEndpoint) {
+    return { status: 'custom_gpu', endpoint: customEndpoint, deployed: false, reason: 'Custom GPU endpoint configured; bypassing Kaggle queue.' };
   }
 
   const primary = asRecord(routing.kaggle_primary);
@@ -1433,8 +1441,13 @@ export async function ensureKaggleWorkerForUser(userId: string, tenantId?: strin
   }
 
   const updatedAt = session?.updated_at ? new Date(session.updated_at).getTime() : 0;
-  if (session?.status === 'starting' && Number.isFinite(updatedAt) && Date.now() - updatedAt < 10 * 60 * 1000) {
+  const ageMs = Number.isFinite(updatedAt) && updatedAt > 0 ? Date.now() - updatedAt : Number.POSITIVE_INFINITY;
+  if (session?.status === 'starting' && ageMs < KAGGLE_QUEUE_TIMEOUT_MS) {
     return { status: 'starting', endpoint: null, deployed: false, reason: 'Kaggle worker is already starting.' };
+  }
+  if (session?.status === 'starting' && ageMs >= KAGGLE_QUEUE_TIMEOUT_MS) {
+    await stopKaggleWorkerSession(userId, sessionName, 'queue_timeout', { force: true });
+    if (session) session.status = 'stopped';
   }
 
   const activeStatus = String(session?.status || '').toLowerCase();

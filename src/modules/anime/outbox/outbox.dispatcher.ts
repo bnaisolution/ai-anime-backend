@@ -16,7 +16,9 @@ async function maybeStartGpu(payload: any, userId: string): Promise<void> {
   const intent = String(payload?.intent || '').toUpperCase();
   if (!GPU_INTENTS.has(intent)) return;
   const routing = payload?.gpu_routing || payload?.user_infrastructure?.gpu_routing || {};
-  if (String(routing.preferred_mode || '').toUpperCase() === 'CUSTOM_GPU') return;
+  const customEndpoint = [routing?.custom_gpu?.worker_url, routing?.custom_gpu?.api_endpoint, routing?.api_endpoint]
+    .find((value) => typeof value === 'string' && String(value).trim());
+  if (String(routing.preferred_mode || '').toUpperCase() === 'CUSTOM_GPU' || customEndpoint) return;
   try {
     const tenantId = payload?.tenant_id || payload?.user_infrastructure?.tenant_id || null;
     await ensureKaggleWorkerForUser(userId, tenantId);
