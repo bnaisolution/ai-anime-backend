@@ -116,6 +116,8 @@ test('WF-02 Stage-1 uses act-wise batching with explicit output budget', () => {
   const restoreBeats = node(wf, 'Stage 1C Restore Beats');
   assert.match(restoreBeats.parameters.jsCode, /originalActs\[index\]\?\.beat_orders/);
   assert.match(restoreBeats.parameters.jsCode, /STAGE1_REPAIR_BEAT_RESTORE_FAILED/);
+  assert.match(restoreBeats.parameters.jsCode, /__trimActText/);
+  assert.match(restoreBeats.parameters.jsCode, /script_word_count/);
   const repairRequest = node(wf, 'Stage 1C Repair Request Builder');
   assert.doesNotMatch(repairRequest.parameters.jsCode, /Math\.max\(500/);
   assert.match(repairRequest.parameters.jsCode, /wordRange\[0\] \/ acts\.length/);
