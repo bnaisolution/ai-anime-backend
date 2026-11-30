@@ -164,9 +164,6 @@ function evaluatePromptCompatibility(input: {
   if (rule?.models && model && !rule.models.includes(model)) {
     reasons.push(`Genre ${genre} is not compatible with model ${model}.`);
   }
-  if (medium === 'REAL_HUMAN' && model === 'ANIMATEDIFF') {
-    reasons.push('REAL_HUMAN medium cannot be rendered with ANIMATEDIFF.');
-  }
   if ((medium === 'ANIME' || medium === 'MANHWA' || medium === '2D_ANIMATION') && model === 'RUNWAY') {
     reasons.push(`${medium} requires an animation-capable model; RUNWAY is not approved for this medium.`);
   }
@@ -220,15 +217,12 @@ import asyncio
 import threading
 import tempfile
 import subprocess
-import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Dict, Any, Optional
 import torch
 import requests
 import urllib.request
-import wave
-import numpy as np
 from PIL import Image
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
@@ -305,21 +299,6 @@ GPU_0_LOCK = threading.Lock()
 GPU_1_LOCK = threading.Lock()
 GPU_JOB_LOCK = threading.Lock()
 MODEL_CACHE: Dict[str, Any] = {}
-SVARA_MODEL_ID = os.getenv("SVARA_MODEL_ID", "kenpath/svara-tts-v1")
-SNAC_MODEL_ID = os.getenv("SNAC_MODEL_ID", "hubertsiuzdak/snac_24khz")
-SVARA_LICENSE = "APACHE-2.0"
-SVARA_MIN_FREE_VRAM_MB = int(os.getenv("SVARA_MIN_FREE_VRAM_MB", "3000"))
-SVARA_TOKEN_BASE = 128266
-SVARA_BOS_TOKEN = 128000
-SVARA_START_OF_HUMAN = 128259
-SVARA_END_OF_HUMAN = 128260
-SVARA_START_OF_AI = 128261
-SVARA_END_OF_TURN = 128009
-SVARA_AUDIO_TOKEN = 156939
-SVARA_START_OF_SPEECH = 128257
-TTS_RESULT_CACHE: Dict[str, Dict[str, Any]] = {}
-SVARA_SPEAKER_IDS = {"svara_hi_male_hero_01": "Hindi (Male)", "svara_hi_female_lead_01": "Hindi (Female)", "svara_hi_narrator_epic_01": "Hindi (Male)"}
-SVARA_EMOTION_TAGS = {"neutral": "", "anger": "<anger>", "joy": "<happy>", "sadness": "<sad>", "fear": "<fear>"}
 ANIMATION_DISABLED = False
 IP_ADAPTER_READY = False
 IP_ADAPTER_ERROR: Optional[str] = None
@@ -1014,153 +993,6 @@ def execute_video_assembly_job(job_id: str, req: VideoAssemblyRequest) -> Dict[s
         notify_n8n_webhook(req.callback_url, err_payload)
         raise exc
 
-class SvaraTtsRequest(BaseModel):
-    text: str
-    voice_id: str = "svara_hi_male_hero_01"
-    speaker_tag: str = "hindi_male"
-    language: str = "hi"
-    emotion: str = "neutral"
-    pitch_multiplier: float = 1.0
-    rate_multiplier: float = 1.0
-    request_id: str = ""
-    telegram_upload: Optional[TelegramUploadConfig] = None
-
-def ensure_svara_dependencies():
-    try:
-        from transformers import AutoTokenizer, AutoModelForCausalLM
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail=("SVARA_DEPS_MISSING: " + str(exc))[:1000])
-    try:
-        from snac import SNAC
-    except ImportError:
-        try:
-            subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "snac"])
-            from snac import SNAC
-        except Exception as exc:
-            raise HTTPException(status_code=503, detail=("SVARA_DEPS_INSTALL_FAILED: " + str(exc))[:1000])
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail=("SVARA_DEPS_MISSING: " + str(exc))[:1000])
-    return AutoTokenizer, AutoModelForCausalLM, SNAC
-
-def resolve_svara_speaker_id(req):
-    voice_key = (req.voice_id or "").strip().lower()
-    if voice_key in SVARA_SPEAKER_IDS:
-        return SVARA_SPEAKER_IDS[voice_key]
-    language_name = "English" if (req.language or "").lower().startswith("en") else "Hindi"
-    gender = "Female" if ("female" in voice_key or "woman" in voice_key) else "Male"
-    return language_name + " (" + gender + ")"
-
-def build_svara_prompt_ids(tokenizer, text, speaker_id, emotion_tag, device):
-    styled_text = (text + " " + emotion_tag).strip() if emotion_tag else text
-    text_ids = tokenizer(speaker_id + ": " + styled_text, add_special_tokens=False)["input_ids"]
-    prompt_ids = [SVARA_BOS_TOKEN, SVARA_START_OF_HUMAN, SVARA_AUDIO_TOKEN] + text_ids + [SVARA_END_OF_HUMAN, SVARA_END_OF_TURN, SVARA_START_OF_AI, SVARA_START_OF_SPEECH]
-    input_ids = torch.tensor([prompt_ids], dtype=torch.long, device=device)
-    return input_ids, torch.ones_like(input_ids)
-
-def load_svara_engine():
-    if "svara" in MODEL_CACHE:
-        return MODEL_CACHE["svara"]
-    if not torch.cuda.is_available():
-        raise HTTPException(status_code=503, detail="SVARA_CUDA_REQUIRED")
-    free_vram, _ = torch.cuda.mem_get_info(DEVICE_1)
-    if free_vram < SVARA_MIN_FREE_VRAM_MB * 1024 * 1024:
-        raise HTTPException(status_code=503, detail="SVARA_GPU_VRAM_INSUFFICIENT")
-    AutoTokenizer, AutoModelForCausalLM, SNAC = ensure_svara_dependencies()
-    try:
-        tokenizer = AutoTokenizer.from_pretrained(SVARA_MODEL_ID)
-        model = AutoModelForCausalLM.from_pretrained(SVARA_MODEL_ID, torch_dtype=torch.float16, low_cpu_mem_usage=True).to(DEVICE_1)
-        model.eval()
-        snac_model = SNAC.from_pretrained(SNAC_MODEL_ID).eval().to(DEVICE_1)
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail=("SVARA_MODEL_LOAD_FAILED: " + str(exc))[:1000])
-    MODEL_CACHE["svara"] = (tokenizer, model, snac_model, DEVICE_1)
-    return MODEL_CACHE["svara"]
-
-def decode_svara_snac_window(window, snac_model, device):
-    frame_count = len(window) // 7
-    if frame_count <= 0:
-        return np.zeros(0, dtype=np.float32)
-    frame = torch.tensor(window[: frame_count * 7], dtype=torch.long, device=device).view(frame_count, 7)
-    codes = [frame[:, 0].unsqueeze(0), frame[:, [1, 4]].reshape(1, -1), frame[:, [2, 3, 5, 6]].reshape(1, -1)]
-    with torch.inference_mode():
-        audio = snac_model.decode(codes)
-        if isinstance(audio, (list, tuple)):
-            audio = audio[0]
-        if audio.ndim == 3:
-            audio = audio[:, :, 2048:4096] if audio.shape[-1] >= 4096 else audio
-        else:
-            audio = audio.reshape(1, 1, -1)
-    return audio.detach().float().cpu().numpy().reshape(-1)
-
-def decode_svara_snac_tokens(generated_ids, snac_model, device):
-    codes = []
-    good = 0
-    audio_token_limit = SVARA_TOKEN_BASE + (7 * 4096)
-    for raw_token in generated_ids:
-        token_id = int(raw_token)
-        if token_id < SVARA_TOKEN_BASE or token_id >= audio_token_limit:
-            continue
-        code_id = token_id - SVARA_TOKEN_BASE - ((good % 7) * 4096)
-        if code_id <= 0 or code_id > 4096:
-            continue
-        codes.append(code_id)
-        good += 1
-    if len(codes) < 28:
-        return None
-    chunks = []
-    for start in range(0, len(codes) - 27, 7):
-        chunk = decode_svara_snac_window(codes[start:start + 28], snac_model, device)
-        if chunk.size:
-            chunks.append(chunk)
-    if not chunks:
-        return None
-    return np.concatenate(chunks)
-
-def run_svara_tts_job(req):
-    text = (req.text or "").strip()
-    if not text:
-        raise HTTPException(status_code=400, detail="SVARA_TEXT_REQUIRED")
-    cache_key = "|".join([req.request_id or "", req.voice_id or "", req.language or "", req.emotion or "", str(len(text))])
-    if cache_key in TTS_RESULT_CACHE:
-        return TTS_RESULT_CACHE[cache_key]
-    with GPU_JOB_LOCK:
-        begin_job()
-        try:
-            tokenizer, model, snac_model, device = load_svara_engine()
-            speaker_id = resolve_svara_speaker_id(req)
-            emotion_tag = SVARA_EMOTION_TAGS.get((req.emotion or "neutral").lower().strip(), "")
-            input_ids, attention_mask = build_svara_prompt_ids(tokenizer, text, speaker_id, emotion_tag, device)
-            with torch.inference_mode():
-                output_ids = model.generate(input_ids=input_ids, attention_mask=attention_mask, max_new_tokens=1200, do_sample=True, temperature=0.65, top_p=0.9, repetition_penalty=1.1)
-            generated_ids = output_ids[0][input_ids.shape[1]:].tolist()
-            waveform = decode_svara_snac_tokens(generated_ids, snac_model, device)
-            if waveform is None or len(waveform) <= 100:
-                raise HTTPException(status_code=500, detail="SVARA_EMPTY_AUDIO")
-            wav_path = os.path.join(tempfile.gettempdir(), "svara_" + uuid.uuid4().hex + ".wav")
-            with wave.open(wav_path, "wb") as wav_file:
-                wav_file.setnchannels(1)
-                wav_file.setsampwidth(2)
-                wav_file.setframerate(24000)
-                wav_file.writeframes(np.int16(np.clip(waveform, -1.0, 1.0) * 32767).tobytes())
-            telegram = upload_media_to_telegram(wav_path, "Svara " + (req.request_id or "")[:80], req.telegram_upload)
-            if os.path.exists(wav_path):
-                os.unlink(wav_path)
-            if not telegram.get("telegram_url"):
-                raise HTTPException(status_code=502, detail="TELEGRAM_UPLOAD_FAILED")
-            result = {"ok": True, "engine": "svara", "license": SVARA_LICENSE, "language": "en" if (req.language or "").lower().startswith("en") else "hi", "duration_sec": round(len(waveform) / 24000.0, 2), "audio_url": telegram["telegram_url"], "file_size_bytes": int(len(waveform) * 2), "request_id": req.request_id, "telegram_file_id": telegram.get("file_id"), "tg_file_id": telegram.get("file_id")}
-            TTS_RESULT_CACHE[cache_key] = result
-            return result
-        except HTTPException:
-            raise
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail=("SVARA_TTS_FAILED: " + str(exc))[:1000])
-        finally:
-            end_job()
-
-@app.post("/v1/tts/svara")
-async def svara_tts_endpoint(req: SvaraTtsRequest, _: None = Depends(require_session_token)):
-    return await asyncio.to_thread(run_svara_tts_job, req)
-
 @app.post("/v1/generate-image")
 async def generate_image_endpoint(req: GenerateImageRequest, _: None = Depends(require_session_token)):
     job_id = f"img_{req.project_id[:6]}_{uuid.uuid4().hex[:6]}"
@@ -1204,7 +1036,7 @@ async def health():
         active_jobs = ACTIVE_JOBS
         idle_seconds = int(time.time() - LAST_ACTIVITY_TS)
         uptime_seconds = int(time.time() - STARTED_AT)
-    return {"ok": True, "slot": SESSION_SLOT, "tunnel_url": PUBLIC_TUNNEL_URL, "tunnel_registered": TUNNEL_REGISTERED, "tunnel_last_error": TUNNEL_LAST_ERROR, "animation_disabled": ANIMATION_DISABLED, "sdxl_prewarmed": "sdxl_lightning" in MODEL_CACHE, "animatediff_prewarmed": "animatediff" in MODEL_CACHE, "svara_loaded": "svara" in MODEL_CACHE, "ip_adapter_ready": IP_ADAPTER_READY, "ip_adapter_error": IP_ADAPTER_ERROR, "animatediff_ip_adapter_ready": ANIM_IP_ADAPTER_READY, "animatediff_ip_adapter_error": ANIM_IP_ADAPTER_ERROR, "prewarm_error": PREWARM_ERROR, "animation_prewarm_error": ANIMATION_PREWARM_ERROR, "model_paths": MODEL_PATHS, "gpu_count": torch.cuda.device_count() if torch.cuda.is_available() else 0, "active_jobs": active_jobs, "idle_seconds": idle_seconds, "uptime_seconds": uptime_seconds, "idle_shutdown_seconds": WORKER_IDLE_SHUTDOWN_SECONDS, "max_lifetime_seconds": WORKER_MAX_LIFETIME_SECONDS}
+    return {"ok": True, "slot": SESSION_SLOT, "tunnel_url": PUBLIC_TUNNEL_URL, "tunnel_registered": TUNNEL_REGISTERED, "tunnel_last_error": TUNNEL_LAST_ERROR, "animation_disabled": ANIMATION_DISABLED, "sdxl_prewarmed": "sdxl_lightning" in MODEL_CACHE, "animatediff_prewarmed": "animatediff" in MODEL_CACHE, "ip_adapter_ready": IP_ADAPTER_READY, "ip_adapter_error": IP_ADAPTER_ERROR, "animatediff_ip_adapter_ready": ANIM_IP_ADAPTER_READY, "animatediff_ip_adapter_error": ANIM_IP_ADAPTER_ERROR, "prewarm_error": PREWARM_ERROR, "animation_prewarm_error": ANIMATION_PREWARM_ERROR, "model_paths": MODEL_PATHS, "gpu_count": torch.cuda.device_count() if torch.cuda.is_available() else 0, "active_jobs": active_jobs, "idle_seconds": idle_seconds, "uptime_seconds": uptime_seconds, "idle_shutdown_seconds": WORKER_IDLE_SHUTDOWN_SECONDS, "max_lifetime_seconds": WORKER_MAX_LIFETIME_SECONDS}
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request, exc):
@@ -1294,6 +1126,7 @@ if __name__ == "__main__":
 }
 
 const KAGGLE_SESSION_MAX_AGE_MS = Math.max(60 * 60 * 1000, Number(process.env.KAGGLE_SESSION_MAX_AGE_MS || 12 * 60 * 60 * 1000));
+const KAGGLE_QUEUE_TIMEOUT_MS = Math.max(60_000, Number(process.env.KAGGLE_QUEUE_TIMEOUT_MS || 4 * 60 * 1000));
 
 function isKaggleApiToken(value: string): boolean {
   return /^KGAT_/i.test(value.trim());
@@ -1457,6 +1290,13 @@ export interface KaggleEnsureResult {
   reason: string;
 }
 
+function isCustomGpuConfigured(routing: Record<string, any>): string | null {
+  const customGpu = asRecord(routing.custom_gpu);
+  const endpoint = String(customGpu.worker_url || customGpu.api_endpoint || routing.api_endpoint || '').trim();
+  if (endpoint) return endpoint;
+  return null;
+}
+
 function isAllowedWorkerEndpoint(endpoint: string): boolean {
   try {
     const url = new URL(String(endpoint || ''));
@@ -1574,9 +1414,9 @@ export async function stopAllKaggleWorkersForUser(
 export async function ensureKaggleWorkerForUser(userId: string, tenantId?: string | null): Promise<KaggleEnsureResult> {
   const hydrated = await svc.getHydratedInfrastructureForUser(userId, tenantId ?? undefined);
   const routing = asRecord(hydrated.gpu_routing);
-  const customGpu = asRecord(routing.custom_gpu);
-  if (customGpu.enabled && customGpu.worker_url) {
-    return { status: 'custom_gpu', endpoint: String(customGpu.worker_url), deployed: false, reason: 'Custom GPU worker is configured.' };
+  const customEndpoint = isCustomGpuConfigured(routing);
+  if (customEndpoint) {
+    return { status: 'custom_gpu', endpoint: customEndpoint, deployed: false, reason: 'Custom GPU endpoint configured; bypassing Kaggle queue.' };
   }
 
   const primary = asRecord(routing.kaggle_primary);
@@ -1601,8 +1441,13 @@ export async function ensureKaggleWorkerForUser(userId: string, tenantId?: strin
   }
 
   const updatedAt = session?.updated_at ? new Date(session.updated_at).getTime() : 0;
-  if (session?.status === 'starting' && Number.isFinite(updatedAt) && Date.now() - updatedAt < 10 * 60 * 1000) {
+  const ageMs = Number.isFinite(updatedAt) && updatedAt > 0 ? Date.now() - updatedAt : Number.POSITIVE_INFINITY;
+  if (session?.status === 'starting' && ageMs < KAGGLE_QUEUE_TIMEOUT_MS) {
     return { status: 'starting', endpoint: null, deployed: false, reason: 'Kaggle worker is already starting.' };
+  }
+  if (session?.status === 'starting' && ageMs >= KAGGLE_QUEUE_TIMEOUT_MS) {
+    await stopKaggleWorkerSession(userId, sessionName, 'queue_timeout', { force: true });
+    if (session) session.status = 'stopped';
   }
 
   const activeStatus = String(session?.status || '').toLowerCase();
