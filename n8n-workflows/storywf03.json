@@ -627,19 +627,34 @@
       "id": "ec77ec16-6550-40ee-af38-f4e965edd78f",
       "name": "If Svara TTS Response Valid",
       "type": "n8n-nodes-base.if",
-      "typeVersion": 1,
+      "typeVersion": 2,
       "position": [
         4256,
         80
       ],
       "parameters": {
         "conditions": {
-          "boolean": [
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
             {
-              "value1": "={{ Boolean($json.ok === true && String($json.engine || '').toLowerCase() === 'svara' && /^(CC0|PUBLIC[-_]DOMAIN|ROYALTY[-_]FREE|CC[-_]BY(?:[-_]SA)?|APACHE[-_]?2\\.0)$/i.test(String($json.license || '').trim()) && Boolean($json.audio_url) && Number($json.file_size_bytes || 0) > 0) }}"
+              "id": "svara-ok",
+              "leftValue": "={{ Boolean($json.ok === true && String($json.engine || '').toLowerCase() === 'svara' && /^(CC0|PUBLIC[-_]DOMAIN|ROYALTY[-_]FREE|CC[-_]BY(?:[-_]SA)?|APACHE[-_]?2\\.0)$/i.test(String($json.license || '').trim()) && Boolean($json.audio_url) && Number($json.file_size_bytes || 0) > 0) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
             }
-          ]
-        }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
       }
     },
     {
@@ -653,7 +668,7 @@
       ],
       "parameters": {
         "mode": "runOnceForEachItem",
-        "jsCode": "const ALLOWED_TTS_LICENSE = /^(CC0|PUBLIC[-_]DOMAIN|ROYALTY[-_]FREE|CC[-_]BY(?:[-_]SA)?|APACHE[-_]?2\\.0)$/i;\n\nconst __getNodeItem = (n) => { try { if ($(n).item) return $(n).item; } catch (e) {} try { const a = $(n).all(); return (a && a[0]) ? a[0] : { json: {}, binary: {} }; } catch (e2) { return { json: {}, binary: {} }; } };\nconst __getNodeJson = (n) => (__getNodeItem(n).json || {});\nconst sceneCtx = __getNodeJson('Restore Scene Context After Image');\nconst ttsResp = ($input.item && $input.item.json) ? $input.item.json : {};\n\nconst tgAudioFileId = ttsResp.telegram_file_id || ttsResp.tg_file_id || sceneCtx.tg_audio_file_id || null;\nlet resolvedAudioUrl = sceneCtx.audio_url;\nlet audioSizeBytes = Number(ttsResp.file_size_bytes || ttsResp.size || 0);\n\nif (sceneCtx.run_tts_worker) {\n  const responseEngine = String(ttsResp.engine || '').toLowerCase().trim();\n  const responseLicense = String(ttsResp.license || '').toUpperCase().trim();\n  const requestedLicense = String(sceneCtx.tts_license || 'CC0').toUpperCase().trim();\n  if (responseEngine !== 'svara' || !ALLOWED_TTS_LICENSE.test(responseLicense) || responseLicense !== requestedLicense) {\n    throw new Error('TTS_LICENSE_INVALID: GPU Svara response engine or license is not commercially approved.');\n  }\n  if (!ttsResp.audio_url) {\n    throw new Error('TTS_FALLBACK_FORBIDDEN: GPU Svara response is missing audio_url.');\n  }\n  resolvedAudioUrl = ttsResp.audio_url;\n  if (!(audioSizeBytes > 0)) {\n    throw new Error('TTS_FALLBACK_FORBIDDEN: GPU Svara response is missing a positive file_size_bytes.');\n  }\n}\n\nif (sceneCtx.needs_voice && (!resolvedAudioUrl || (sceneCtx.run_tts_worker && audioSizeBytes <= 0))) {\n  throw new Error(`Rule 7/29 Checkpoint Validation Failed: Scene ${sceneCtx.scene_order} audio_url missing or zero bytes.`);\n}\n\nconst nextCheckpoint = ['VIDEO_READY', 'MIXED'].includes(sceneCtx.checkpoint_stage) ? sceneCtx.checkpoint_stage : 'AUDIO_READY';\n\nreturn {\n  json: {\n    ...sceneCtx,\n    audio_url: resolvedAudioUrl,\n    tg_audio_file_id: tgAudioFileId,\n    audio_file_size_bytes: audioSizeBytes,\n    audio_engine: 'svara',\n    tts_engine: 'svara',\n    tts_license: String(ttsResp.license || sceneCtx.tts_license || 'CC0').toUpperCase().trim(),\n    tts_reference_hash: sceneCtx.tts_reference_hash || null,\n    tts_duration_sec: Number(ttsResp.duration_sec || 0),\n    checkpoint_stage: nextCheckpoint\n  }\n};"
+        "jsCode": "const ALLOWED_TTS_LICENSE = /^(CC0|PUBLIC[-_]DOMAIN|ROYALTY[-_]FREE|CC[-_]BY(?:[-_]SA)?|APACHE[-_]?2\\.0)$/i;\n\nconst __getNodeItem = (n) => { try { if ($(n).item) return $(n).item; } catch (e) {} try { const a = $(n).all(); return (a && a[0]) ? a[0] : { json: {}, binary: {} }; } catch (e2) { return { json: {}, binary: {} }; } };\nconst __getNodeJson = (n) => (__getNodeItem(n).json || {});\nconst sceneCtx = __getNodeJson('Restore Scene Context After Image');\nconst ttsResp = ($input.item && $input.item.json) ? $input.item.json : {};\n\nconst tgAudioFileId = ttsResp.telegram_file_id || ttsResp.tg_file_id || sceneCtx.tg_audio_file_id || null;\nlet resolvedAudioUrl = sceneCtx.audio_url;\nlet audioSizeBytes = Number(ttsResp.file_size_bytes || ttsResp.size || 0);\n\nif (sceneCtx.run_tts_worker) {\n  const responseEngine = String(ttsResp.engine || '').toLowerCase().trim();\n  const responseLicense = String(ttsResp.license || '').toUpperCase().trim();\n  const requestedLicense = String(sceneCtx.tts_license || 'CC0').toUpperCase().trim();\n  if (responseEngine !== 'svara' || !ALLOWED_TTS_LICENSE.test(responseLicense)) {\n    throw new Error('TTS_LICENSE_INVALID: GPU Svara response engine or license is not commercially approved.');\n  }\n  if (!ttsResp.audio_url) {\n    throw new Error('TTS_FALLBACK_FORBIDDEN: GPU Svara response is missing audio_url.');\n  }\n  resolvedAudioUrl = ttsResp.audio_url;\n  if (!(audioSizeBytes > 0)) {\n    throw new Error('TTS_FALLBACK_FORBIDDEN: GPU Svara response is missing a positive file_size_bytes.');\n  }\n}\n\nif (sceneCtx.needs_voice && (!resolvedAudioUrl || (sceneCtx.run_tts_worker && audioSizeBytes <= 0))) {\n  throw new Error(`Rule 7/29 Checkpoint Validation Failed: Scene ${sceneCtx.scene_order} audio_url missing or zero bytes.`);\n}\n\nconst nextCheckpoint = ['VIDEO_READY', 'MIXED'].includes(sceneCtx.checkpoint_stage) ? sceneCtx.checkpoint_stage : 'AUDIO_READY';\n\nreturn {\n  json: {\n    ...sceneCtx,\n    audio_url: resolvedAudioUrl,\n    tg_audio_file_id: tgAudioFileId,\n    audio_file_size_bytes: audioSizeBytes,\n    audio_engine: 'svara',\n    tts_engine: 'svara',\n    tts_license: String(ttsResp.license || sceneCtx.tts_license || 'CC0').toUpperCase().trim(),\n    tts_reference_hash: sceneCtx.tts_reference_hash || null,\n    tts_duration_sec: Number(ttsResp.duration_sec || 0),\n    checkpoint_stage: nextCheckpoint\n  }\n};"
       }
     },
     {
