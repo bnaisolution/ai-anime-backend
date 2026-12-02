@@ -13,9 +13,13 @@ function node(workflowJson, name) { return workflowJson.nodes.find((item) => ite
 test('WF-02 requires the runtime contract and fails closed on strict gates', () => {
   const wf = workflow('storywf02.json');
   const normalize = node(wf, 'Normalize Input & Lock SAVE Mode');
+  const parser = node(wf, 'Stage 1 Parser & Stage 2 Prompt Builder');
   const validator = node(wf, 'Output Validator, Rule 37 & JSON Sanitizer');
   assert.match(normalize.parameters.jsCode, /RUNTIME_CONTRACT_MISSING/);
   assert.match(normalize.parameters.jsCode, /EPISODE_DURATION_MISSING/);
+  for (const code of ['STAGE1_TPM_EXCEEDED', 'STAGE1_BEAT_COUNT_LOW', 'STAGE1_WORD_COUNT_LOW']) {
+    assert.match(parser.parameters.jsCode, new RegExp(code));
+  }
   assert.doesNotMatch(normalize.parameters.jsCode, /episode_duration_min \|\| 24/);
   assert.match(validator.parameters.jsCode, /S1E1_STRICT_GATE_FAILED/);
   assert.match(validator.parameters.jsCode, /STAGE2_SCENE_ROUTER_FAILED/);
