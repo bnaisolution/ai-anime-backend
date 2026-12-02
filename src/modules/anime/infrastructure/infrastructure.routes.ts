@@ -1437,9 +1437,11 @@ async function pushKaggleKernel(
     datasetDataSources: [datasetSlug],
   };
 
-  const authorization = isKaggleApiToken(apiKey)
-    ? `Bearer ${apiKey.trim()}`
-    : `Basic ${Buffer.from(`${resolvedUsername}:${apiKey.trim()}`).toString('base64')}`;
+  const authorization = process.env.KAGGLE_API_TOKEN
+    ? `Bearer ${process.env.KAGGLE_API_TOKEN.trim()}`
+    : isKaggleApiToken(apiKey)
+      ? `Bearer ${apiKey.trim()}`
+      : `Basic ${Buffer.from(`${resolvedUsername}:${apiKey.trim()}`).toString('base64')}`;
   const res = await fetch('https://www.kaggle.com/api/v1/kernels/push', {
     method: 'POST',
     headers: {
