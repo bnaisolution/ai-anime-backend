@@ -69,11 +69,15 @@ test('Android scene model and inspector tolerate optional shot fields', () => {
   const api = readAndroid('app/src/main/java/org/dpdns/bnai/anime/core/network/AnimeApiService.kt');
   assert.match(api, /shot_manifest: List<JsonMap>\?/);
   assert.match(api, /camera_json: JsonMap\?/);
+  assert.match(api, /continuity_json: JsonMap\?/);
+  assert.match(api, /scene_state_json: JsonMap\?/);
   assert.match(api, /keyframe_url: String\?/);
   assert.match(api, /artifact_manifest: JsonMap\?/);
   const screen = readAndroid('app/src/main/java/org/dpdns/bnai/anime/ui/production/SceneDetailScreen.kt');
   assert.match(screen, /shot_manifest\?\.size/);
   assert.match(screen, /camera_json\?\.get\("movement"\)/);
+  assert.match(screen, /scene_state_json/);
+  assert.match(screen, /sceneState\["time_of_day"\]/);
   assert.match(screen, /keyframe_url/);
 });
 
