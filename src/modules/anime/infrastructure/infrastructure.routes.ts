@@ -167,6 +167,9 @@ function evaluatePromptCompatibility(input: {
   if ((medium === 'ANIME' || medium === 'MANHWA' || medium === '2D_ANIMATION') && model === 'RUNWAY') {
     reasons.push(`${medium} requires an animation-capable model; RUNWAY is not approved for this medium.`);
   }
+  if ((medium === 'REAL_HUMAN' || medium === 'LIVE_ACTION') && model === 'ANIMATEDIFF') {
+    reasons.push(`${medium} cannot use the animation model ${model}.`);
+  }
   return { compatible: reasons.length === 0, reasons };
 }
 

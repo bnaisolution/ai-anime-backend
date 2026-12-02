@@ -29,6 +29,25 @@ test('P1 migration adds visual continuity and artifact manifest fields', () => {
   }
 });
 
+test('WF-02 emits and validates P1 shot, continuity, and scene-state fields', () => {
+  const wf = JSON.parse(read('n8n-workflows/storywf02.json'));
+  const parser = wf.nodes.find((item) => item.name === 'Stage 1 Parser & Stage 2 Prompt Builder');
+  const validator = wf.nodes.find((item) => item.name === 'Output Validator, Rule 37 & JSON Sanitizer');
+  for (const field of ['shot_manifest', 'continuity_json', 'scene_state_json']) {
+    assert.match(parser.parameters.jsCode, new RegExp(field));
+    assert.match(validator.parameters.jsCode, new RegExp(field));
+  }
+  assert.match(parser.parameters.jsCode, /4-8 shots/);
+  assert.match(validator.parameters.jsCode, /normalizeShotManifest/);
+  assert.match(validator.parameters.jsCode, /previousSceneState/);
+  assert.match(validator.parameters.jsCode, /shot_order/);
+  assert.match(validator.parameters.jsCode, /framing/);
+  assert.match(validator.parameters.jsCode, /duration_sec/);
+  assert.equal((validator.parameters.jsCode.match(/shot_manifest: cleanScene\.shot_manifest/g) || []).length, 2);
+  assert.equal((validator.parameters.jsCode.match(/continuity_json: cleanScene\.continuity_json/g) || []).length, 2);
+  assert.equal((validator.parameters.jsCode.match(/scene_state_json: cleanScene\.scene_state_json/g) || []).length, 2);
+});
+
 test('command dispatch retrieves narrative memory behind the flag', () => {
   const service = read('src/modules/anime/commands/commands.service.ts');
   assert.match(service, /retrieveContext\(/);
@@ -50,11 +69,15 @@ test('Android scene model and inspector tolerate optional shot fields', () => {
   const api = readAndroid('app/src/main/java/org/dpdns/bnai/anime/core/network/AnimeApiService.kt');
   assert.match(api, /shot_manifest: List<JsonMap>\?/);
   assert.match(api, /camera_json: JsonMap\?/);
+  assert.match(api, /continuity_json: JsonMap\?/);
+  assert.match(api, /scene_state_json: JsonMap\?/);
   assert.match(api, /keyframe_url: String\?/);
   assert.match(api, /artifact_manifest: JsonMap\?/);
   const screen = readAndroid('app/src/main/java/org/dpdns/bnai/anime/ui/production/SceneDetailScreen.kt');
   assert.match(screen, /shot_manifest\?\.size/);
   assert.match(screen, /camera_json\?\.get\("movement"\)/);
+  assert.match(screen, /scene_state_json/);
+  assert.match(screen, /sceneState\["time_of_day"\]/);
   assert.match(screen, /keyframe_url/);
 });
 
