@@ -1675,9 +1675,15 @@ export async function ensureKaggleWorkerForUser(userId: string, tenantId?: strin
 
   const primary = asRecord(routing.kaggle_primary);
   const username = String(primary.username || '').trim();
-  const apiKey = String(primary.api_key || '').trim();
+  let apiKey = String(primary.api_key || '').trim();
   if (!apiKey || (!username && !isKaggleApiToken(apiKey))) {
-    throw new AnimeError({ code: AnimeErrorCode.PROVIDER_UNAVAILABLE, message: 'Kaggle credentials are not configured.' });
+    if (process.env.KAGGLE_API_TOKEN) {
+      apiKey = String(process.env.KAGGLE_API_TOKEN).trim();
+      username = '';
+    } else {
+      throw new AnimeError({ code: AnimeErrorCode.PROVIDER_UNAVAILABLE, message: 'Kaggle credentials are not configured.' });
+    }
+  }
   }
 
   const sessionName = 'kaggle_story_engine';
