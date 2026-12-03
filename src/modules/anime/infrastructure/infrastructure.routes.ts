@@ -1138,18 +1138,23 @@ def decode_svara_snac_window(window, snac_model, device):
     return audio.detach().float().cpu().numpy().reshape(-1)
 
 def decode_svara_snac_tokens(generated_ids, snac_model, device):
-    codes = []
-    good = 0
     audio_token_limit = SVARA_TOKEN_BASE + (7 * 4096)
+    audio_tokens = []
     for raw_token in generated_ids:
         token_id = int(raw_token)
         if token_id < SVARA_TOKEN_BASE or token_id >= audio_token_limit:
             continue
-        code_id = token_id - SVARA_TOKEN_BASE - ((good % 7) * 4096)
-        if code_id <= 0 or code_id > 4096:
+        audio_tokens.append(token_id)
+    frame_count = len(audio_tokens) // 7
+    if frame_count <= 0:
+        return None
+    codes = []
+    for frame_index in range(frame_count):
+        frame = audio_tokens[frame_index * 7:(frame_index + 1) * 7]
+        band_codes = [frame[band] - SVARA_TOKEN_BASE - (band * 4096) for band in range(7)]
+        if any(code < 0 or code >= 4096 for code in band_codes):
             continue
-        codes.append(code_id)
-        good += 1
+        codes.extend(band_codes)
     if len(codes) < 28:
         return None
     chunks = []
