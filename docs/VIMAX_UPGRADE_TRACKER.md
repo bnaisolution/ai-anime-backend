@@ -43,13 +43,13 @@
 
 ---
 
-## Batch 2 — P1 (Next)
+## Batch 2 — P1 (Complete)
 
-- [ ] Kaggle GPU memory sequencing: unload SDXL before AnimateDiff to stop GPU1 OOM (14.56 GiB card, 12.85 GiB in use, 1.71 GiB free at audit).
-- [ ] Enable `ENABLE_SDXL_IP_ADAPTER=true` + wire auto-reference image into final generation.
-- [ ] Restore MuseTalk & LivePortrait inference scripts and add preflight path checks:
-  - `/kaggle/input/datasets/neerajbehra/anime-engine-models-v1/musetalk/scripts/inference.py`
-  - `/kaggle/input/datasets/neerajbehra/anime-engine-models-v1/liveportrait/inference.py`
+- [x] Kaggle GPU memory sequencing: offload non-animation pipelines before AnimateDiff, `mem_get_info` free-VRAM preflight (`MIN_ANIMATION_FREE_VRAM_MB=3500`) with one clean retry, 16-frame chunks, VAE/attention slicing, and per-scene recoverable reset instead of a permanent disable.
+- [x] `ENABLE_SDXL_IP_ADAPTER=true` (env + default-on) with `ip_adapter_ready/used/error` telemetry in health + job results; auto-reference now conditions final SDXL when IP-Adapter loads.
+- [x] MuseTalk & LivePortrait runtime restore: prefer dataset scripts, otherwise seed weights into `/kaggle/working/{musetalk,liveportrait}_runtime`, fetch pinned repos (`MuseTalk@c7513c27`, `LivePortrait@9b294b3d`), safe tar extraction, and expose `*_ready`, `*_script_path`, `*_error` in worker health.
+- [x] Verification: embedded Python `py_compile` OK; `npm run build` exit 0; `npm run test:safe` 267/268 (1 pre-existing `.env` `AI_TPM_BUDGET=120000` mismatch; passes 4/4 with `AI_TPM_BUDGET=6000`); backend `/health=200`; image `anime-backend:2a6d845` live via `ai-backend` container on `ec2-user_default` with `backend` alias.
+- [x] Commit: `2a6d845`.
 
 ---
 
