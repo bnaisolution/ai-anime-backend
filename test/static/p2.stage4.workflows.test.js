@@ -22,7 +22,7 @@ function nodeByName(workflow, name) {
 
 test('WF-03 scene manifest passes first/last frame URLs without GPU interpolation', () => {
   const { workflow } = load('storywf03.json');
-  assert.equal(workflow.nodes.length, 55);
+  assert.equal(workflow.nodes.length, 56);
   const selector = nodeByName(workflow, 'Audio Selector (3-Tier Fallback) & Scene Merge Gate');
   assert.equal(selector.id, 'aea83634-e2aa-450d-bd71-926f4db5effd');
   const code = selector.parameters.jsCode;

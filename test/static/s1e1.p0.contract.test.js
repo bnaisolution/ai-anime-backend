@@ -57,8 +57,8 @@ test('WF-03 fetches once and emits one terminal episode callback', () => {
     assert.equal(node(wf, name).executeOnce, true, `${name} must execute once`);
   }
   const cache = node(wf, 'Cache Evaluator & Stage Resolver');
-  assert.match(cache.parameters.jsCode, /\$\(nodeName\)\.first\(\)\.json/);
-  assert.doesNotMatch(cache.parameters.jsCode, /\$\(nodeName\)\.all\(\)/);
+  assert.match(cache.parameters.jsCode, /\$\(nodeName\)\.all\(\)/);
+  assert.doesNotMatch(cache.parameters.jsCode, /\$\(nodeName\)\.first\(\)\.json/);
   assert.match(cache.parameters.jsCode, /SCENE_MANIFEST_MISSING/);
   assert.doesNotMatch(cache.parameters.jsCode, /LOC_001_DEFAULT/);
   assert.ok(node(wf, 'Split In Batches (One Scene)'));

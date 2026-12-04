@@ -177,10 +177,11 @@ function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, (match) => `\\${match}`);
 }
 
-export function resolveKeyframeCandidateCount(value: unknown, flagEnabled: boolean): 1 | 2 {
+export function resolveKeyframeCandidateCount(value: unknown, flagEnabled: boolean, fallback = 2): 1 | 2 | 3 {
   if (!flagEnabled) return 1;
-  const count = Number(value);
-  return Number.isFinite(count) && count >= 2 ? 2 : 1;
+  const raw = value === undefined || value === null || value === '' ? fallback : Number(value);
+  if (!Number.isFinite(raw)) return 2;
+  return Math.max(1, Math.min(3, Math.trunc(raw))) as 1 | 2 | 3;
 }
 
 export function selectKeyframeCandidate<T>(candidates: T[], score: (candidate: T, index: number) => number): T | null {
@@ -344,9 +345,15 @@ ANIMATION_MEMORY_ERROR: Optional[str] = None
 IP_ADAPTER_READY = False
 IP_ADAPTER_USED = False
 IP_ADAPTER_ERROR: Optional[str] = None
+_IP_ADAPTER_PIPE_ID: Optional[int] = None
 ANIM_IP_ADAPTER_READY = False
 ANIM_IP_ADAPTER_USED = False
 ANIM_IP_ADAPTER_ERROR: Optional[str] = None
+REAL_HUMAN_SDXL_MODEL = os.getenv("REAL_HUMAN_SDXL_MODEL", "").strip()
+SDXL_MODEL_USED = "SDXL_LIGHTNING"
+SDXL_ROUTING_ERROR: Optional[str] = None
+KEYFRAME_CANDIDATE_COUNT_DEFAULT = max(1, min(3, int(os.getenv("KEYFRAME_CANDIDATE_COUNT", "2"))))
+_CLIP_SCORER_CACHE: Dict[str, Any] = {}
 TUNNEL_REGISTERED = False
 TUNNEL_LAST_ERROR: Optional[str] = None
 JOBS_STORE: Dict[str, Dict[str, Any]] = {}
@@ -715,11 +722,10 @@ def build_character_reference(pipe, req: Any, dna_str: str, medium_tag: str) -> 
         portrait = pipe(
             prompt=prompt,
             negative_prompt="deformed, blurry, bad anatomy, extra limbs, text, watermark, cropped face, multiple people",
-            num_inference_steps=4,
-            guidance_scale=0.0,
             width=1024,
             height=1024,
             generator=gen,
+            **sdxl_generation_params(),
         ).images[0]
     portrait.save(cache_path)
     return portrait
@@ -899,15 +905,13 @@ def get_sdxl_lightning_pipeline() -> StableDiffusionXLPipeline:
     if "sdxl_lightning" in MODEL_CACHE:
         pipe = MODEL_CACHE["sdxl_lightning"]
         if str(DEVICE_0).startswith("cuda"):
-            if str(DEVICE_0) == str(DEVICE_1):
-                offload_cached_pipelines_for_device(DEVICE_0, keep={"sdxl_lightning"})
-                cuda_memory_flush(DEVICE_0)
+            offload_cached_pipelines_for_device(DEVICE_0, keep={"sdxl_lightning"})
+            cuda_memory_flush(DEVICE_0)
             if pipeline_runtime_device(pipe) != str(DEVICE_0):
                 pipe.to(DEVICE_0)
         return pipe
-    if str(DEVICE_0) == str(DEVICE_1):
-        offload_cached_pipelines_for_device(DEVICE_0, keep=set())
-        cuda_memory_flush(DEVICE_0)
+    offload_cached_pipelines_for_device(DEVICE_0, keep={"sdxl_lightning"})
+    cuda_memory_flush(DEVICE_0)
     unet_ckpt = MODEL_PATHS.get("sdxl_unet")
     if not unet_ckpt or not os.path.exists(unet_ckpt):
         matches = glob.glob("/kaggle/input/**/sdxl_lightning_4step_unet.safetensors", recursive=True)
@@ -922,6 +926,112 @@ def get_sdxl_lightning_pipeline() -> StableDiffusionXLPipeline:
     pipe.scheduler = EulerDiscreteScheduler.from_config(pipe.scheduler.config, timestep_spacing="trailing")
     MODEL_CACHE["sdxl_lightning"] = pipe
     return pipe
+
+def get_photoreal_sdxl_pipeline(model_id: str) -> StableDiffusionXLPipeline:
+    cache_key = f"sdxl_real_human::{model_id}"
+    if cache_key in MODEL_CACHE:
+        pipe = MODEL_CACHE[cache_key]
+        if str(DEVICE_0).startswith("cuda"):
+            offload_cached_pipelines_for_device(DEVICE_0, keep={cache_key})
+            cuda_memory_flush(DEVICE_0)
+            if pipeline_runtime_device(pipe) != str(DEVICE_0):
+                pipe.to(DEVICE_0)
+        return pipe
+    offload_cached_pipelines_for_device(DEVICE_0, keep={cache_key})
+    cuda_memory_flush(DEVICE_0)
+    if os.path.isfile(model_id):
+        pipe = StableDiffusionXLPipeline.from_single_file(model_id, torch_dtype=torch.float16).to(DEVICE_0)
+    else:
+        try:
+            pipe = StableDiffusionXLPipeline.from_pretrained(model_id, torch_dtype=torch.float16, variant="fp16", use_safetensors=True).to(DEVICE_0)
+        except Exception:
+            pipe = StableDiffusionXLPipeline.from_pretrained(model_id, torch_dtype=torch.float16).to(DEVICE_0)
+    try: pipe.enable_vae_slicing()
+    except Exception: pass
+    try: pipe.enable_attention_slicing()
+    except Exception: pass
+    MODEL_CACHE[cache_key] = pipe
+    return pipe
+
+def get_sdxl_pipeline_for_medium(medium: Any) -> StableDiffusionXLPipeline:
+    global SDXL_MODEL_USED, SDXL_ROUTING_ERROR
+    normalized = str(medium or "").upper().strip()
+    if normalized not in ("REAL_HUMAN", "LIVE_ACTION") or not REAL_HUMAN_SDXL_MODEL:
+        SDXL_MODEL_USED = "SDXL_LIGHTNING"
+        SDXL_ROUTING_ERROR = None
+        return get_sdxl_lightning_pipeline()
+    try:
+        pipe = get_photoreal_sdxl_pipeline(REAL_HUMAN_SDXL_MODEL)
+        SDXL_MODEL_USED = f"REAL_HUMAN::{REAL_HUMAN_SDXL_MODEL}"
+        SDXL_ROUTING_ERROR = None
+        print(f"[sdxl] photoreal routing active for {normalized}: {REAL_HUMAN_SDXL_MODEL}", flush=True)
+        return pipe
+    except Exception as exc:
+        SDXL_ROUTING_ERROR = _exc_detail(exc)
+        SDXL_MODEL_USED = "SDXL_LIGHTNING_FALLBACK"
+        print(f"[sdxl] photoreal routing failed, using lightning fallback: {SDXL_ROUTING_ERROR}", flush=True)
+        return get_sdxl_lightning_pipeline()
+
+def sdxl_generation_params() -> Dict[str, Any]:
+    if SDXL_MODEL_USED.startswith("REAL_HUMAN::"):
+        return {
+            "num_inference_steps": max(8, int(os.getenv("KEYFRAME_REAL_HUMAN_STEPS", "25"))),
+            "guidance_scale": float(os.getenv("KEYFRAME_REAL_HUMAN_GUIDANCE", "6.0")),
+        }
+    return {"num_inference_steps": 4, "guidance_scale": 0.0}
+
+def _clip_semantic_score(image: Image.Image, prompt: str) -> Optional[float]:
+    if os.getenv("KEYFRAME_CLIP_SCORING", "false").lower() not in ("1", "true", "yes"):
+        return None
+    model_id = os.getenv("KEYFRAME_CLIP_MODEL", "openai/clip-vit-base-patch32")
+    try:
+        from transformers import CLIPModel, CLIPProcessor
+        if model_id not in _CLIP_SCORER_CACHE:
+            model = CLIPModel.from_pretrained(model_id).eval()
+            processor = CLIPProcessor.from_pretrained(model_id)
+            _CLIP_SCORER_CACHE[model_id] = (model, processor)
+        model, processor = _CLIP_SCORER_CACHE[model_id]
+        inputs = processor(text=[str(prompt or "cinematic keyframe")[:300]], images=image, return_tensors="pt", padding=True)
+        with torch.inference_mode():
+            outputs = model(**inputs)
+            image_embeds = torch.nn.functional.normalize(outputs.image_embeds, dim=-1)
+            text_embeds = torch.nn.functional.normalize(outputs.text_embeds, dim=-1)
+            similarity = float((image_embeds @ text_embeds.T)[0][0].item())
+        return max(0.0, min(1.0, (similarity + 1.0) / 2.0))
+    except Exception:
+        return None
+
+def _score_keyframe_candidate(path: str, reference_image: Optional[Image.Image], prompt: str) -> Dict[str, Any]:
+    with Image.open(path) as source:
+        rgb = source.convert("RGB")
+        gray = np.asarray(rgb.convert("L").resize((256, 256)), dtype=np.float32)
+        lap = -4.0 * gray[1:-1, 1:-1] + gray[:-2, 1:-1] + gray[2:, 1:-1] + gray[1:-1, :-2] + gray[1:-1, 2:]
+        sharpness = float(np.var(lap))
+        contrast = float(np.std(gray))
+        mean_luma = float(np.mean(gray))
+        exposure = max(0.0, 1.0 - abs(mean_luma - 127.5) / 127.5)
+        identity_similarity = None
+        if reference_image is not None:
+            candidate_small = np.asarray(rgb.resize((64, 64)), dtype=np.float32)
+            reference_small = np.asarray(reference_image.convert("RGB").resize((64, 64)), dtype=np.float32)
+            identity_similarity = max(0.0, 1.0 - float(np.mean(np.abs(candidate_small - reference_small))) / 255.0)
+        sharp_norm = min(1.0, sharpness / 120.0)
+        contrast_norm = min(1.0, contrast / 70.0)
+        if identity_similarity is None:
+            score = 0.55 * sharp_norm + 0.25 * contrast_norm + 0.20 * exposure
+        else:
+            score = 0.40 * sharp_norm + 0.15 * contrast_norm + 0.10 * exposure + 0.35 * identity_similarity
+        clip_score = _clip_semantic_score(rgb, prompt)
+        if clip_score is not None:
+            score = 0.60 * score + 0.40 * clip_score
+    return {
+        "score": round(float(score), 4),
+        "sharpness": round(sharpness, 3),
+        "contrast": round(contrast, 3),
+        "exposure": round(exposure, 4),
+        "identity_similarity": None if identity_similarity is None else round(identity_similarity, 4),
+        "clip_score": None if clip_score is None else round(clip_score, 4),
+    }
 
 def get_animatediff_pipeline() -> AnimateDiffPipeline:
     ok, memory_error = ensure_animation_memory()
@@ -968,18 +1078,20 @@ def get_animatediff_pipeline() -> AnimateDiffPipeline:
     return pipe
 
 def ensure_ip_adapter(pipe) -> bool:
-    global IP_ADAPTER_READY, IP_ADAPTER_ERROR
-    if IP_ADAPTER_READY:
+    global IP_ADAPTER_READY, IP_ADAPTER_ERROR, _IP_ADAPTER_PIPE_ID
+    if IP_ADAPTER_READY and _IP_ADAPTER_PIPE_ID == id(pipe):
         return True
     try:
         pipe.load_ip_adapter("h94/IP-Adapter", subfolder="sdxl_models", weight_name="ip-adapter_sdxl.bin")
         pipe.set_ip_adapter_scale(0.65)
         IP_ADAPTER_READY = True
+        _IP_ADAPTER_PIPE_ID = id(pipe)
         IP_ADAPTER_ERROR = None
         return True
     except Exception as exc:
         IP_ADAPTER_READY = False
         IP_ADAPTER_USED = False
+        _IP_ADAPTER_PIPE_ID = None
         IP_ADAPTER_ERROR = _exc_detail(exc)
         print(f"[ip-adapter] sdxl unavailable: {IP_ADAPTER_ERROR}", flush=True)
         return False
@@ -1044,7 +1156,7 @@ def execute_image_generation_job(job_id: str, req: GenerateImageRequest) -> Dict
     refresh_model_paths()
     with GPU_0_LOCK:
         try:
-            pipe = get_sdxl_lightning_pipeline()
+            pipe = get_sdxl_pipeline_for_medium(req.visual_medium)
             dna_parts = []
             if isinstance(req.visual_dna, dict):
                 for k in ["face", "hair", "clothing", "weapons", "color_palette"]:
@@ -1077,7 +1189,7 @@ def execute_image_generation_job(job_id: str, req: GenerateImageRequest) -> Dict
                     identity_mode = "AUTO_REFERENCE"
                 except Exception as ref_exc:
                     stage_errors.append({"stage": "identity_auto_reference", "error": str(ref_exc)[:200]})
-            pipe_kwargs = dict(prompt=full_prompt, negative_prompt=neg_prompt, num_inference_steps=4, guidance_scale=0.0, width=1344, height=768, generator=generator)
+            pipe_kwargs = dict(prompt=full_prompt, negative_prompt=neg_prompt, width=1344, height=768, generator=generator, **sdxl_generation_params())
             ip_adapter_enabled = os.getenv("ENABLE_SDXL_IP_ADAPTER", "true").lower() in ("1", "true", "yes")
             if reference_image is not None and ip_adapter_enabled and ensure_ip_adapter(pipe):
                 pipe_kwargs["ip_adapter_image"] = reference_image
@@ -1090,7 +1202,8 @@ def execute_image_generation_job(job_id: str, req: GenerateImageRequest) -> Dict
                     pass
             elif reference_image is not None and ip_adapter_enabled:
                 stage_errors.append({"stage": "identity_ip_adapter", "error": IP_ADAPTER_ERROR or "IP-Adapter unavailable for identity conditioning"})
-            candidate_count = max(1, min(int(getattr(req, "keyframe_candidate_count", 1) or 1), 2))
+            requested_candidates = int(getattr(req, "keyframe_candidate_count", 0) or 0)
+            candidate_count = max(1, min(requested_candidates or KEYFRAME_CANDIDATE_COUNT_DEFAULT, 3))
             candidate_records = []
             with tempfile.TemporaryDirectory() as tmpdir:
                 for candidate_index in range(candidate_count):
@@ -1100,8 +1213,15 @@ def execute_image_generation_job(job_id: str, req: GenerateImageRequest) -> Dict
                         image: Image.Image = pipe(**pipe_kwargs).images[0]
                     candidate_path = os.path.join(tmpdir, f"candidate_{candidate_index}.png")
                     image.save(candidate_path, format="PNG", optimize=True)
-                    candidate_records.append({"index": candidate_index, "seed": candidate_seed, "file_size_bytes": os.path.getsize(candidate_path), "path": candidate_path})
-                selected = max(candidate_records, key=lambda item: item["file_size_bytes"])
+                    metrics = _score_keyframe_candidate(candidate_path, reference_image, full_prompt)
+                    candidate_records.append({
+                        "index": candidate_index,
+                        "seed": candidate_seed,
+                        "file_size_bytes": os.path.getsize(candidate_path),
+                        "path": candidate_path,
+                        **metrics,
+                    })
+                selected = max(candidate_records, key=lambda item: (item["score"], item["file_size_bytes"]))
                 out_png = os.path.join(tmpdir, f"proj_{req.project_id[:8]}_s{req.season_no}_ep{req.episode_no}_sc{req.scene_order}.png")
                 shutil.copyfile(selected["path"], out_png)
                 file_size = os.path.getsize(out_png)
@@ -1111,8 +1231,8 @@ def execute_image_generation_job(job_id: str, req: GenerateImageRequest) -> Dict
                 for record in candidate_records:
                     record.pop("path", None)
                     record["selected"] = record["index"] == selected["index"]
-                print(f"[keyframe] candidates={candidate_count} selected={selected['index']} sizes={[record['file_size_bytes'] for record in candidate_records]}", flush=True)
-                result_payload = {"ok": True, "status": "completed", "job_id": job_id, "project_id": req.project_id, "season_no": req.season_no, "episode_no": req.episode_no, "scene_order": req.scene_order, "engine": req.engine, "slot": SESSION_SLOT, "file_size_bytes": file_size, "identity_mode": identity_mode, "identity_reference_used": reference_image is not None, "ip_adapter_ready": IP_ADAPTER_READY, "ip_adapter_used": IP_ADAPTER_USED, "ip_adapter_error": IP_ADAPTER_ERROR, "stages_skipped": stage_errors, "keyframe_candidate_count": candidate_count, "keyframe_candidates": candidate_records, "selected_candidate_index": selected["index"], "telegram_file_id": tg_res["file_id"], "tg_file_id": tg_res["file_id"], "telegram_url": tg_res["telegram_url"], "image_url": tg_res["telegram_url"]}
+                print(f"[keyframe] candidates={candidate_count} selected={selected['index']} scores={[record['score'] for record in candidate_records]}", flush=True)
+                result_payload = {"ok": True, "status": "completed", "job_id": job_id, "project_id": req.project_id, "season_no": req.season_no, "episode_no": req.episode_no, "scene_order": req.scene_order, "engine": req.engine, "slot": SESSION_SLOT, "file_size_bytes": file_size, "identity_mode": identity_mode, "identity_reference_used": reference_image is not None, "ip_adapter_ready": IP_ADAPTER_READY, "ip_adapter_used": IP_ADAPTER_USED, "ip_adapter_error": IP_ADAPTER_ERROR, "sdxl_model_used": SDXL_MODEL_USED, "sdxl_routing_error": SDXL_ROUTING_ERROR, "stages_skipped": stage_errors, "keyframe_candidate_count": candidate_count, "keyframe_candidates": candidate_records, "selected_candidate_index": selected["index"], "telegram_file_id": tg_res["file_id"], "tg_file_id": tg_res["file_id"], "telegram_url": tg_res["telegram_url"], "image_url": tg_res["telegram_url"]}
                 JOBS_STORE[job_id] = result_payload
                 notify_n8n_webhook(req.callback_url, result_payload)
                 return result_payload
@@ -1554,7 +1674,7 @@ async def health():
         active_jobs = ACTIVE_JOBS
         idle_seconds = int(time.time() - LAST_ACTIVITY_TS)
         uptime_seconds = int(time.time() - STARTED_AT)
-    return {"ok": True, "slot": SESSION_SLOT, "tunnel_url": PUBLIC_TUNNEL_URL, "tunnel_registered": TUNNEL_REGISTERED, "tunnel_last_error": TUNNEL_LAST_ERROR, "animation_disabled": ANIMATION_DISABLED, "sdxl_prewarmed": "sdxl_lightning" in MODEL_CACHE, "animatediff_prewarmed": "animatediff" in MODEL_CACHE, "svara_loaded": "svara" in MODEL_CACHE, "sdxl_device": pipeline_runtime_device(MODEL_CACHE.get("sdxl_lightning")) or None, "animatediff_device": pipeline_runtime_device(MODEL_CACHE.get("animatediff")) or None, "ip_adapter_ready": IP_ADAPTER_READY, "ip_adapter_used": IP_ADAPTER_USED, "ip_adapter_error": IP_ADAPTER_ERROR, "animatediff_ip_adapter_ready": ANIM_IP_ADAPTER_READY, "animatediff_ip_adapter_used": ANIM_IP_ADAPTER_USED, "animatediff_ip_adapter_error": ANIM_IP_ADAPTER_ERROR, "animation_memory_error": ANIMATION_MEMORY_ERROR, "min_animation_free_vram_mb": MIN_ANIMATION_FREE_VRAM_MB, "musetalk_ready": MUSETALK_READY, "musetalk_script_path": MUSETALK_SCRIPT_PATH, "musetalk_error": MUSETALK_ERROR, "liveportrait_ready": LIVEPORTRAIT_READY, "liveportrait_script_path": LIVEPORTRAIT_SCRIPT_PATH, "liveportrait_error": LIVEPORTRAIT_ERROR, "prewarm_error": PREWARM_ERROR, "animation_prewarm_error": ANIMATION_PREWARM_ERROR, "model_paths": MODEL_PATHS, "gpu_count": torch.cuda.device_count() if torch.cuda.is_available() else 0, "active_jobs": active_jobs, "idle_seconds": idle_seconds, "uptime_seconds": uptime_seconds, "idle_shutdown_seconds": WORKER_IDLE_SHUTDOWN_SECONDS, "max_lifetime_seconds": WORKER_MAX_LIFETIME_SECONDS}
+    return {"ok": True, "slot": SESSION_SLOT, "tunnel_url": PUBLIC_TUNNEL_URL, "tunnel_registered": TUNNEL_REGISTERED, "tunnel_last_error": TUNNEL_LAST_ERROR, "animation_disabled": ANIMATION_DISABLED, "sdxl_prewarmed": "sdxl_lightning" in MODEL_CACHE, "animatediff_prewarmed": "animatediff" in MODEL_CACHE, "svara_loaded": "svara" in MODEL_CACHE, "sdxl_device": pipeline_runtime_device(MODEL_CACHE.get("sdxl_lightning")) or None, "animatediff_device": pipeline_runtime_device(MODEL_CACHE.get("animatediff")) or None, "sdxl_model_used": SDXL_MODEL_USED, "sdxl_routing_error": SDXL_ROUTING_ERROR, "real_human_sdxl_model": REAL_HUMAN_SDXL_MODEL or None, "keyframe_candidate_count_default": KEYFRAME_CANDIDATE_COUNT_DEFAULT, "ip_adapter_ready": IP_ADAPTER_READY, "ip_adapter_used": IP_ADAPTER_USED, "ip_adapter_error": IP_ADAPTER_ERROR, "animatediff_ip_adapter_ready": ANIM_IP_ADAPTER_READY, "animatediff_ip_adapter_used": ANIM_IP_ADAPTER_USED, "animatediff_ip_adapter_error": ANIM_IP_ADAPTER_ERROR, "animation_memory_error": ANIMATION_MEMORY_ERROR, "min_animation_free_vram_mb": MIN_ANIMATION_FREE_VRAM_MB, "musetalk_ready": MUSETALK_READY, "musetalk_script_path": MUSETALK_SCRIPT_PATH, "musetalk_error": MUSETALK_ERROR, "liveportrait_ready": LIVEPORTRAIT_READY, "liveportrait_script_path": LIVEPORTRAIT_SCRIPT_PATH, "liveportrait_error": LIVEPORTRAIT_ERROR, "prewarm_error": PREWARM_ERROR, "animation_prewarm_error": ANIMATION_PREWARM_ERROR, "model_paths": MODEL_PATHS, "gpu_count": torch.cuda.device_count() if torch.cuda.is_available() else 0, "active_jobs": active_jobs, "idle_seconds": idle_seconds, "uptime_seconds": uptime_seconds, "idle_shutdown_seconds": WORKER_IDLE_SHUTDOWN_SECONDS, "max_lifetime_seconds": WORKER_MAX_LIFETIME_SECONDS}
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request, exc):

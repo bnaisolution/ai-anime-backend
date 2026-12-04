@@ -38,7 +38,10 @@ test('WF-02 emits and validates P1 shot, continuity, and scene-state fields', ()
     assert.match(validator.parameters.jsCode, new RegExp(field));
   }
   assert.match(parser.parameters.jsCode, /4-8 shots/);
+  assert.match(parser.parameters.jsCode, /SFX_CONTRACT/);
   assert.match(validator.parameters.jsCode, /normalizeShotManifest/);
+  assert.match(validator.parameters.jsCode, /deriveSfxHints/);
+  assert.match(validator.parameters.jsCode, /const sfx_hints = deriveSfxHints/);
   assert.match(validator.parameters.jsCode, /previousSceneState/);
   assert.match(validator.parameters.jsCode, /shot_order/);
   assert.match(validator.parameters.jsCode, /framing/);

@@ -26,13 +26,15 @@ test('applyMemoryBudget preserves rows that already fit the budget', () => {
   assert.deepEqual(applyMemoryBudget([], 1200), []);
 });
 
-test('resolveKeyframeCandidateCount gates two candidates behind the P1 flag', () => {
+test('resolveKeyframeCandidateCount supports up to three configurable candidates', () => {
   assert.equal(resolveKeyframeCandidateCount(2, true), 2);
   assert.equal(resolveKeyframeCandidateCount('2', true), 2);
-  assert.equal(resolveKeyframeCandidateCount(3, true), 2);
+  assert.equal(resolveKeyframeCandidateCount(3, true), 3);
+  assert.equal(resolveKeyframeCandidateCount(5, true), 3);
   assert.equal(resolveKeyframeCandidateCount(1, true), 1);
   assert.equal(resolveKeyframeCandidateCount(2, false), 1);
-  assert.equal(resolveKeyframeCandidateCount(undefined, true), 1);
+  assert.equal(resolveKeyframeCandidateCount(undefined, true), 2);
+  assert.equal(resolveKeyframeCandidateCount(undefined, true, 3), 3);
 });
 
 test('selectKeyframeCandidate picks the highest scoring candidate', () => {
