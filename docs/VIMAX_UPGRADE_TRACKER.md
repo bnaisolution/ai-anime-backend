@@ -11,32 +11,35 @@
 **Goal:** Make duration contract and A/V sync correct, execute real shot-level assembly, and stop camera choreography suppression.
 
 ### 1.1 Git sync hygiene (`ai-backend`)
-- [ ] Reconcile dirty working tree with `origin/feat/vimax-wf02-multishot` and live n8n.
-- [ ] Preserve live EC2 fixes: Svara per-band decode, `infrastructure.routes.ts`, Kaggle token fallback, active WF-02/WF-03 logic.
-- [ ] Move/remove `.bak-*` files; never commit them.
+- [x] Reconcile dirty working tree with `origin/feat/vimax-wf02-multishot` and live n8n.
+- [x] Preserve live EC2 fixes: Svara per-band decode, `infrastructure.routes.ts`, Kaggle token fallback, active WF-02/WF-03 logic.
+- [x] Move/remove `.bak-*` files; never commit them.
 
 ### 1.2 Duration contract + A/V sync (`storywf03.json` + `ai-cpu-worker/main.py`)
-- [ ] WF-03 assembly must not read non-existent `sc.duration_sec`; compute from `shot_manifest` sum / clip / episode target.
-- [ ] Propagate `target_duration_sec` into CPU payload and job result.
-- [ ] CPU: if TTS voice is longer than planned visual, extend visual to voice instead of capping `atempo` at 1.25.
-- [ ] Final mux: align audio/video (`-shortest`/`-t`), measure actual MP4 duration via `ffprobe` and bytes via `os.path.getsize`.
-- [ ] Report `duration_sec`, `target_duration_sec`, `duration_status` from actual measured duration.
+- [x] WF-03 assembly must not read non-existent `sc.duration_sec`; compute from `shot_manifest` sum / clip / episode target.
+- [x] Propagate `target_duration_sec` into CPU payload and job result.
+- [x] CPU: if TTS voice is longer than planned visual, extend visual to voice instead of capping `atempo` at 1.25.
+- [x] Final mux: align audio/video (`-shortest`/`-t`), measure actual MP4 duration via `ffprobe` and bytes via `os.path.getsize`.
+- [x] Report `duration_sec`, `target_duration_sec`, `duration_status` from actual measured duration.
 
 ### 1.3 Real shot-level assembly (`ai-cpu-worker/main.py`)
-- [ ] When `shot_level_assembly=true` and `shot_manifest` has shots, render + concatenate shot segments.
-- [ ] Fallback to scene-level when `shot_manifest` empty/absent.
-- [ ] Report true `shots_rendered` (sum of rendered shots).
+- [x] When `shot_level_assembly=true` and `shot_manifest` has shots, render + concatenate shot segments.
+- [x] Fallback to scene-level when `shot_manifest` empty/absent.
+- [x] Report true `shots_rendered` (sum of rendered shots).
 
 ### 1.4 Camera choreography vs KEN_BURNS (`ai-cpu-worker/vfx_engine.py`)
-- [ ] Fix `"zoompan" in base_filter` guard that discards `camera_json`.
-- [ ] When `camera_json` has pan/zoom/tilt, drive `zoompan` from it instead of default KEN_BURNS.
+- [x] Fix `"zoompan" in base_filter` guard that discards `camera_json`.
+- [x] When `camera_json` has pan/zoom/tilt, drive `zoompan` from it instead of default KEN_BURNS.
 
-### Batch 1 evidence (fill on completion)
-- Commits:
-- `shots_rendered` proof:
-- `ffprobe` A/V drift proof:
-- `camera_json` filter proof:
-- Backend/n8n health:
+### Batch 1 evidence (2026-12-04)
+- **Commits:** `9224371` (live fixes + tracker), `78d9e9b` (merge `f6fdfaf`), `a77f804` (CPU worker), `c3264c5` (WF-03).
+- **Tests:** `python3 -m pytest -q` -> `62 passed`; `npm run build` -> exit 0.
+- **`shots_rendered` proof:** local synthetic 2 scenes x 3 shots, 9s voice vs 5s planned -> `shots_rendered=6`, scene-1 shots `3.66/3.66/1.83`, scene-2 shots `2/2/1`.
+- **`ffprobe` A/V drift proof:** final MP4 video `14.166667s`, audio `14.151s`, `av_drift_sec=0.0157`; target `14.15s`, delta `0.02s`, `duration_status=PASS`; integrated loudness `-16.0 LUFS`.
+- **`camera_json` filter proof:** `zoompan=z='1.000+(0.120)*(on/120)':x='(iw-iw/zoom)*min(max(0.5+(0.500)*(on/120),0),1)':y='ih/2-(ih/zoom/2)':d=120:s=1280x720:fps=24` (pan emitted; no default KEN_BURNS substitution).
+- **Backend/n8n health:** `backend:3000/health=200`, `n8n:5678/healthz=200`; live WF-03 `s4RGuFSDlevgD5nC` active=1, 56 nodes, `0` param diffs vs repo.
+- **n8n sync note:** `--activeState=fromJson` fails outside queue mode; import (deactivates) -> `n8n publish:workflow --id=...` -> restart.
+- **Not triggered:** no Kaggle push, no WF-03 render; proof is local synthetic + live config sync only.
 
 ---
 
