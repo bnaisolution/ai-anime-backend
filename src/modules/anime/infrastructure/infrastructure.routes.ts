@@ -221,6 +221,7 @@ import threading
 import tempfile
 import subprocess
 import sys
+import tarfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Dict, Any, Optional
@@ -291,6 +292,20 @@ def refresh_model_paths() -> Dict[str, Optional[str]]:
     return MODEL_PATHS
 
 MODEL_PATHS = discover_model_paths()
+MUSETALK_REPO = "TMElyralab/MuseTalk"
+MUSETALK_PIN = "c7513c27150a86d8c11222a5058940269fd06196"
+LIVEPORTRAIT_REPO = "KwaiVGI/LivePortrait"
+LIVEPORTRAIT_PIN = "9b294b3d0536135442ea73cb01e6cb3ca7029dd3"
+LIPSYNC_BOOTSTRAP_ROOT = os.getenv("LIPSYNC_BOOTSTRAP_ROOT", "/kaggle/working")
+LIPSYNC_BOOTSTRAP_TIMEOUT_SEC = int(os.getenv("LIPSYNC_BOOTSTRAP_TIMEOUT_SEC", "60"))
+MUSETALK_READY = False
+MUSETALK_SCRIPT_PATH: Optional[str] = None
+MUSETALK_RUNTIME_DIR: Optional[str] = None
+MUSETALK_ERROR: Optional[str] = "bootstrap pending"
+LIVEPORTRAIT_READY = False
+LIVEPORTRAIT_SCRIPT_PATH: Optional[str] = None
+LIVEPORTRAIT_RUNTIME_DIR: Optional[str] = None
+LIVEPORTRAIT_ERROR: Optional[str] = "bootstrap pending"
 BACKEND_BASE = "${backendBaseUrl}".rstrip("/")
 SESSION_TOKEN = "${sessionToken}"
 SESSION_SLOT = "${sessionSlot}"
@@ -322,10 +337,15 @@ SVARA_START_OF_SPEECH = 128257
 TTS_RESULT_CACHE: Dict[str, Dict[str, Any]] = {}
 SVARA_SPEAKER_IDS = {"svara_hi_male_hero_01": "Hindi (Male)", "svara_hi_female_lead_01": "Hindi (Female)", "svara_hi_narrator_epic_01": "Hindi (Male)"}
 SVARA_EMOTION_TAGS = {"neutral": "", "anger": "<anger>", "joy": "<happy>", "sadness": "<sad>", "fear": "<fear>"}
-ANIMATION_DISABLED = False
+ANIMATION_DISABLED = os.getenv("ANIMATION_DISABLED", "false").lower() in ("1", "true", "yes")
+MIN_ANIMATION_FREE_VRAM_MB = int(os.getenv("MIN_ANIMATION_FREE_VRAM_MB", "3500"))
+ANIMATION_MAX_CHUNK_FRAMES = max(16, min(32, int(os.getenv("ANIMATION_MAX_CHUNK_FRAMES", "16"))))
+ANIMATION_MEMORY_ERROR: Optional[str] = None
 IP_ADAPTER_READY = False
+IP_ADAPTER_USED = False
 IP_ADAPTER_ERROR: Optional[str] = None
 ANIM_IP_ADAPTER_READY = False
+ANIM_IP_ADAPTER_USED = False
 ANIM_IP_ADAPTER_ERROR: Optional[str] = None
 TUNNEL_REGISTERED = False
 TUNNEL_LAST_ERROR: Optional[str] = None
@@ -508,10 +528,91 @@ def notify_n8n_webhook(callback_url: Optional[str], result_payload: Dict[str, An
     try: requests.post(callback_url, json=result_payload, headers={"Content-Type": "application/json", "Bypass-Tunnel-Reminder": "true"}, timeout=30)
     except Exception: pass
 
-def clear_vram(device: str):
+def cuda_memory_flush(device: Optional[str] = None):
     gc.collect()
     if torch.cuda.is_available():
-        with torch.cuda.device(device): torch.cuda.empty_cache()
+        try:
+            if device:
+                with torch.cuda.device(device): torch.cuda.empty_cache()
+            else:
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+        try:
+            torch.cuda.ipc_collect()
+        except Exception:
+            pass
+
+def clear_vram(device: str):
+    cuda_memory_flush(device)
+
+def pipeline_runtime_device(pipe) -> str:
+    try:
+        return str(next(pipe.parameters()).device)
+    except Exception:
+        return ""
+
+def gpu_free_mb(device: str) -> Optional[float]:
+    if not str(device).startswith("cuda") or not torch.cuda.is_available():
+        return None
+    try:
+        free_bytes, _ = torch.cuda.mem_get_info(device)
+        return float(free_bytes) / (1024.0 * 1024.0)
+    except Exception:
+        return None
+
+def offload_cached_pipelines_for_device(device: str, keep: Optional[set] = None) -> list:
+    keep = keep or set()
+    moved = []
+    for name, pipe in list(MODEL_CACHE.items()):
+        if name in keep:
+            continue
+        try:
+            current = pipeline_runtime_device(pipe)
+            if not current.startswith("cuda") or current != str(device):
+                continue
+            pipe.to("cpu")
+            moved.append(name)
+        except Exception as exc:
+            print(f"[memory] offload {name} failed: {str(exc)[:200]}", flush=True)
+    return moved
+
+def ensure_animation_memory() -> tuple:
+    global ANIMATION_MEMORY_ERROR
+    target = DEVICE_1
+    free_mb = gpu_free_mb(target)
+    if free_mb is None:
+        ANIMATION_MEMORY_ERROR = None
+        return True, None
+    if free_mb >= MIN_ANIMATION_FREE_VRAM_MB:
+        ANIMATION_MEMORY_ERROR = None
+        return True, None
+    moved = offload_cached_pipelines_for_device(target, keep={"animatediff"})
+    cuda_memory_flush(target)
+    free_mb = gpu_free_mb(target)
+    if free_mb is not None and free_mb >= MIN_ANIMATION_FREE_VRAM_MB:
+        ANIMATION_MEMORY_ERROR = None
+        print(f"[memory] animation retry ok after offloading {moved}; free={free_mb:.0f}MB", flush=True)
+        return True, None
+    ANIMATION_MEMORY_ERROR = (
+        f"ANIMATION_VRAM_LOW: free={free_mb if free_mb is None else int(free_mb)}MB "
+        f"required={MIN_ANIMATION_FREE_VRAM_MB}MB offloaded={moved}"
+    )[:300]
+    return False, ANIMATION_MEMORY_ERROR
+
+def reset_animation_runtime(reason: str) -> None:
+    global ANIMATION_MEMORY_ERROR
+    pipe = MODEL_CACHE.pop("animatediff", None)
+    if pipe is not None:
+        try: pipe.to("cpu")
+        except Exception: pass
+        del pipe
+    ANIMATION_MEMORY_ERROR = (reason or "animation runtime reset")[:300]
+    cuda_memory_flush(DEVICE_1)
+
+def _exc_detail(exc: Exception) -> str:
+    text = str(exc).strip() or "no detail"
+    return f"{exc.__class__.__name__}: {text}"[:300]
 
 MEDIUM_PROMPT_TAGS = {
     "ANIME": "masterpiece anime keyframe, ufotable cel-shaded lighting, crisp lineart, detailed painted background",
@@ -629,11 +730,129 @@ def prepare_lipsync_input(video_path: str, workdir: str, fps: int = 25) -> str:
     run_cmd([ffmpeg_bin(), "-y", "-i", video_path, "-vf", vf, "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", out], timeout=900)
     return out
 
+def _safe_extract_tarball(archive_path: str, dest_dir: str) -> None:
+    os.makedirs(dest_dir, exist_ok=True)
+    root = os.path.realpath(dest_dir)
+    with tarfile.open(archive_path, "r:gz") as archive:
+        for member in archive.getmembers():
+            target = os.path.realpath(os.path.join(dest_dir, member.name))
+            if target != root and not target.startswith(root + os.sep):
+                raise RuntimeError(f"unsafe archive member: {member.name}")
+        archive.extractall(dest_dir)
+
+def _overlay_missing_copy(source_dir: str, target_dir: str) -> None:
+    os.makedirs(target_dir, exist_ok=True)
+    for name in os.listdir(source_dir):
+        src = os.path.join(source_dir, name)
+        dst = os.path.join(target_dir, name)
+        if os.path.isdir(src):
+            if not os.path.exists(dst) or (os.path.isdir(dst) and not os.path.islink(dst)):
+                _overlay_missing_copy(src, dst)
+        elif not os.path.exists(dst):
+            shutil.copy2(src, dst)
+
+def _seed_runtime_from_dataset(dataset_dir: Optional[str], target_dir: str) -> None:
+    if not dataset_dir or not os.path.isdir(dataset_dir):
+        return
+    os.makedirs(target_dir, exist_ok=True)
+    for name in os.listdir(dataset_dir):
+        if name == "scripts" or name.endswith(".py"):
+            continue
+        src = os.path.join(dataset_dir, name)
+        dst = os.path.join(target_dir, name)
+        if os.path.exists(dst):
+            continue
+        try:
+            os.symlink(src, dst)
+        except Exception:
+            if os.path.isdir(src):
+                shutil.copytree(src, dst, dirs_exist_ok=True)
+            else:
+                shutil.copy2(src, dst)
+
+def _fetch_pinned_repo(kind: str, repo: str, pin: str, target_dir: str) -> None:
+    cache_dir = os.path.join(LIPSYNC_BOOTSTRAP_ROOT, "_inference_cache")
+    os.makedirs(cache_dir, exist_ok=True)
+    archive_path = os.path.join(cache_dir, f"{kind.lower()}_{pin[:12]}.tar.gz")
+    if not os.path.exists(archive_path) or os.path.getsize(archive_path) <= 0:
+        url = f"https://codeload.github.com/{repo}/tar.gz/{pin}"
+        request = urllib.request.Request(url, headers={"User-Agent": "anime-engine-worker/1.0"})
+        print(f"[lipsync-bootstrap] fetching {kind} {pin[:12]}", flush=True)
+        with urllib.request.urlopen(request, timeout=LIPSYNC_BOOTSTRAP_TIMEOUT_SEC) as response, open(archive_path, "wb") as handle:
+            shutil.copyfileobj(response, handle)
+    extract_dir = tempfile.mkdtemp(prefix=f"{kind.lower()}_src_", dir=LIPSYNC_BOOTSTRAP_ROOT)
+    try:
+        _safe_extract_tarball(archive_path, extract_dir)
+        roots = [os.path.join(extract_dir, name) for name in os.listdir(extract_dir) if os.path.isdir(os.path.join(extract_dir, name))]
+        if not roots:
+            raise RuntimeError("pinned archive contained no repository directory")
+        _overlay_missing_copy(roots[0], target_dir)
+    finally:
+        shutil.rmtree(extract_dir, ignore_errors=True)
+
+def ensure_musetalk_runtime(force: bool = False) -> tuple:
+    global MUSETALK_READY, MUSETALK_SCRIPT_PATH, MUSETALK_RUNTIME_DIR, MUSETALK_ERROR
+    if MUSETALK_READY and not force and MUSETALK_SCRIPT_PATH and os.path.exists(MUSETALK_SCRIPT_PATH):
+        return MUSETALK_RUNTIME_DIR, MUSETALK_SCRIPT_PATH
+    dataset_dir = MODEL_PATHS.get("musetalk_dir") or os.path.join(MODEL_PATHS.get("base_mount") or "", "musetalk")
+    dataset_script = os.path.join(dataset_dir, "scripts", "inference.py") if dataset_dir else None
+    if dataset_script and os.path.exists(dataset_script):
+        MUSETALK_RUNTIME_DIR, MUSETALK_SCRIPT_PATH = dataset_dir, dataset_script
+        MUSETALK_READY, MUSETALK_ERROR = True, None
+        return MUSETALK_RUNTIME_DIR, MUSETALK_SCRIPT_PATH
+    target_dir = os.path.join(LIPSYNC_BOOTSTRAP_ROOT, "musetalk_runtime")
+    MUSETALK_RUNTIME_DIR = target_dir
+    try:
+        _seed_runtime_from_dataset(dataset_dir, target_dir)
+        script = os.path.join(target_dir, "scripts", "inference.py")
+        if not os.path.exists(script):
+            _fetch_pinned_repo("MuseTalk", MUSETALK_REPO, MUSETALK_PIN, target_dir)
+            script = os.path.join(target_dir, "scripts", "inference.py")
+        if not os.path.exists(script):
+            raise RuntimeError(f"musetalk inference script missing at {script}")
+        MUSETALK_SCRIPT_PATH, MUSETALK_READY, MUSETALK_ERROR = script, True, None
+    except Exception as exc:
+        MUSETALK_SCRIPT_PATH, MUSETALK_READY = None, False
+        MUSETALK_ERROR = f"musetalk bootstrap failed: {_exc_detail(exc)}"
+        print(f"[lipsync-bootstrap] {MUSETALK_ERROR}", flush=True)
+    return MUSETALK_RUNTIME_DIR, MUSETALK_SCRIPT_PATH
+
+def ensure_liveportrait_runtime(force: bool = False) -> tuple:
+    global LIVEPORTRAIT_READY, LIVEPORTRAIT_SCRIPT_PATH, LIVEPORTRAIT_RUNTIME_DIR, LIVEPORTRAIT_ERROR
+    if LIVEPORTRAIT_READY and not force and LIVEPORTRAIT_SCRIPT_PATH and os.path.exists(LIVEPORTRAIT_SCRIPT_PATH):
+        return LIVEPORTRAIT_RUNTIME_DIR, LIVEPORTRAIT_SCRIPT_PATH
+    dataset_dir = MODEL_PATHS.get("liveportrait_dir") or os.path.join(MODEL_PATHS.get("base_mount") or "", "liveportrait")
+    dataset_script = os.path.join(dataset_dir, "inference.py") if dataset_dir else None
+    if dataset_script and os.path.exists(dataset_script):
+        LIVEPORTRAIT_RUNTIME_DIR, LIVEPORTRAIT_SCRIPT_PATH = dataset_dir, dataset_script
+        LIVEPORTRAIT_READY, LIVEPORTRAIT_ERROR = True, None
+        return LIVEPORTRAIT_RUNTIME_DIR, LIVEPORTRAIT_SCRIPT_PATH
+    target_dir = os.path.join(LIPSYNC_BOOTSTRAP_ROOT, "liveportrait_runtime")
+    LIVEPORTRAIT_RUNTIME_DIR = target_dir
+    try:
+        _seed_runtime_from_dataset(dataset_dir, target_dir)
+        script = os.path.join(target_dir, "inference.py")
+        if not os.path.exists(script):
+            _fetch_pinned_repo("LivePortrait", LIVEPORTRAIT_REPO, LIVEPORTRAIT_PIN, target_dir)
+            script = os.path.join(target_dir, "inference.py")
+        if not os.path.exists(script):
+            raise RuntimeError(f"liveportrait inference script missing at {script}")
+        LIVEPORTRAIT_SCRIPT_PATH, LIVEPORTRAIT_READY, LIVEPORTRAIT_ERROR = script, True, None
+    except Exception as exc:
+        LIVEPORTRAIT_SCRIPT_PATH, LIVEPORTRAIT_READY = None, False
+        LIVEPORTRAIT_ERROR = f"liveportrait bootstrap failed: {_exc_detail(exc)}"
+        print(f"[lipsync-bootstrap] {LIVEPORTRAIT_ERROR}", flush=True)
+    return LIVEPORTRAIT_RUNTIME_DIR, LIVEPORTRAIT_SCRIPT_PATH
+
+def refresh_lipsync_preflight() -> None:
+    refresh_model_paths()
+    ensure_musetalk_runtime()
+    ensure_liveportrait_runtime()
+
 def run_musetalk_stage(video_path: str, audio_path: str, workdir: str) -> tuple:
-    musetalk_dir = MODEL_PATHS.get("musetalk_dir") or os.path.join(MODEL_PATHS.get("base_mount") or "", "musetalk")
-    script = os.path.join(musetalk_dir, "scripts", "inference.py")
-    if not os.path.exists(script):
-        return None, f"musetalk inference script missing at {script}"
+    musetalk_dir, script = ensure_musetalk_runtime()
+    if not musetalk_dir or not script or not os.path.exists(script):
+        return None, MUSETALK_ERROR or "musetalk inference script unavailable"
     outdir = os.path.join(workdir, "musetalk_out")
     os.makedirs(outdir, exist_ok=True)
     env = os.environ.copy()
@@ -657,10 +876,9 @@ def run_musetalk_stage(video_path: str, audio_path: str, workdir: str) -> tuple:
     return None, last_error
 
 def run_liveportrait_stage(video_path: str, workdir: str) -> tuple:
-    lp_dir = MODEL_PATHS.get("liveportrait_dir") or os.path.join(MODEL_PATHS.get("base_mount") or "", "liveportrait")
-    script = os.path.join(lp_dir, "inference.py")
-    if not os.path.exists(script):
-        return None, f"liveportrait inference script missing at {script}"
+    lp_dir, script = ensure_liveportrait_runtime()
+    if not lp_dir or not script or not os.path.exists(script):
+        return None, LIVEPORTRAIT_ERROR or "liveportrait inference script unavailable"
     outdir = os.path.join(workdir, "liveportrait_out")
     os.makedirs(outdir, exist_ok=True)
     env = os.environ.copy()
@@ -678,7 +896,18 @@ def run_liveportrait_stage(video_path: str, workdir: str) -> tuple:
         return None, str(exc)[:600]
 
 def get_sdxl_lightning_pipeline() -> StableDiffusionXLPipeline:
-    if "sdxl_lightning" in MODEL_CACHE: return MODEL_CACHE["sdxl_lightning"]
+    if "sdxl_lightning" in MODEL_CACHE:
+        pipe = MODEL_CACHE["sdxl_lightning"]
+        if str(DEVICE_0).startswith("cuda"):
+            if str(DEVICE_0) == str(DEVICE_1):
+                offload_cached_pipelines_for_device(DEVICE_0, keep={"sdxl_lightning"})
+                cuda_memory_flush(DEVICE_0)
+            if pipeline_runtime_device(pipe) != str(DEVICE_0):
+                pipe.to(DEVICE_0)
+        return pipe
+    if str(DEVICE_0) == str(DEVICE_1):
+        offload_cached_pipelines_for_device(DEVICE_0, keep=set())
+        cuda_memory_flush(DEVICE_0)
     unet_ckpt = MODEL_PATHS.get("sdxl_unet")
     if not unet_ckpt or not os.path.exists(unet_ckpt):
         matches = glob.glob("/kaggle/input/**/sdxl_lightning_4step_unet.safetensors", recursive=True)
@@ -695,7 +924,14 @@ def get_sdxl_lightning_pipeline() -> StableDiffusionXLPipeline:
     return pipe
 
 def get_animatediff_pipeline() -> AnimateDiffPipeline:
-    if "animatediff" in MODEL_CACHE: return MODEL_CACHE["animatediff"]
+    ok, memory_error = ensure_animation_memory()
+    if not ok:
+        raise RuntimeError(memory_error or "ANIMATION_VRAM_LOW: insufficient free VRAM for AnimateDiff")
+    if "animatediff" in MODEL_CACHE:
+        pipe = MODEL_CACHE["animatediff"]
+        if str(DEVICE_1).startswith("cuda") and pipeline_runtime_device(pipe) != str(DEVICE_1):
+            pipe.to(DEVICE_1)
+        return pipe
     candidates = []
     adapter_ckpt = MODEL_PATHS.get("animatediff_ckpt")
     if adapter_ckpt:
@@ -723,6 +959,10 @@ def get_animatediff_pipeline() -> AnimateDiffPipeline:
             print(f"[animatediff] adapter download failed: {str(remote_exc)[:300]}", flush=True)
     print(f"[animatediff] motion adapter loaded from {loaded_from}", flush=True)
     pipe = AnimateDiffPipeline.from_pretrained("emilianJR/epiCRealism", motion_adapter=adapter, torch_dtype=torch.float16).to(DEVICE_1)
+    try: pipe.enable_vae_slicing()
+    except Exception: pass
+    try: pipe.enable_attention_slicing()
+    except Exception: pass
     pipe.scheduler = EulerDiscreteScheduler.from_config(pipe.scheduler.config, timestep_spacing="trailing", beta_schedule="linear")
     MODEL_CACHE["animatediff"] = pipe
     return pipe
@@ -738,7 +978,10 @@ def ensure_ip_adapter(pipe) -> bool:
         IP_ADAPTER_ERROR = None
         return True
     except Exception as exc:
-        IP_ADAPTER_ERROR = str(exc)[:300]
+        IP_ADAPTER_READY = False
+        IP_ADAPTER_USED = False
+        IP_ADAPTER_ERROR = _exc_detail(exc)
+        print(f"[ip-adapter] sdxl unavailable: {IP_ADAPTER_ERROR}", flush=True)
         return False
 
 
@@ -753,7 +996,10 @@ def ensure_animatediff_ip_adapter(pipe) -> bool:
         ANIM_IP_ADAPTER_ERROR = None
         return True
     except Exception as exc:
-        ANIM_IP_ADAPTER_ERROR = str(exc)[:300]
+        ANIM_IP_ADAPTER_READY = False
+        ANIM_IP_ADAPTER_USED = False
+        ANIM_IP_ADAPTER_ERROR = _exc_detail(exc)
+        print(f"[ip-adapter] animatediff unavailable: {ANIM_IP_ADAPTER_ERROR}", flush=True)
         return False
 
 
@@ -776,6 +1022,10 @@ def prewarm_models_background():
     refresh_model_paths()
     print(f"[models] resolved paths: {json.dumps(MODEL_PATHS)}", flush=True)
     try:
+        refresh_lipsync_preflight()
+    except Exception as exc:
+        print(f"[lipsync-bootstrap] preflight crashed: {_exc_detail(exc)}", flush=True)
+    try:
         with GPU_0_LOCK: get_sdxl_lightning_pipeline()
         PREWARM_ERROR = None
     except Exception as exc:
@@ -787,6 +1037,8 @@ def prewarm_models_background():
         ANIMATION_PREWARM_ERROR = str(exc)[:500]
 
 def execute_image_generation_job(job_id: str, req: GenerateImageRequest) -> Dict[str, Any]:
+    global IP_ADAPTER_USED
+    IP_ADAPTER_USED = False
     JOBS_STORE[job_id] = {"job_id": job_id, "status": "processing"}
     stage_errors = []
     refresh_model_paths()
@@ -826,14 +1078,18 @@ def execute_image_generation_job(job_id: str, req: GenerateImageRequest) -> Dict
                 except Exception as ref_exc:
                     stage_errors.append({"stage": "identity_auto_reference", "error": str(ref_exc)[:200]})
             pipe_kwargs = dict(prompt=full_prompt, negative_prompt=neg_prompt, num_inference_steps=4, guidance_scale=0.0, width=1344, height=768, generator=generator)
-            if reference_image is not None and os.getenv("ENABLE_SDXL_IP_ADAPTER", "false").lower() in ("1", "true", "yes") and ensure_ip_adapter(pipe):
+            ip_adapter_enabled = os.getenv("ENABLE_SDXL_IP_ADAPTER", "true").lower() in ("1", "true", "yes")
+            if reference_image is not None and ip_adapter_enabled and ensure_ip_adapter(pipe):
                 pipe_kwargs["ip_adapter_image"] = reference_image
                 identity_mode = "IP_ADAPTER"
+                IP_ADAPTER_USED = True
                 identity_scale = 0.8 if req.visual_medium.upper() in ("REAL_HUMAN", "LIVE_ACTION", "3D") else 0.65
                 try:
                     pipe.set_ip_adapter_scale(identity_scale)
                 except Exception:
                     pass
+            elif reference_image is not None and ip_adapter_enabled:
+                stage_errors.append({"stage": "identity_ip_adapter", "error": IP_ADAPTER_ERROR or "IP-Adapter unavailable for identity conditioning"})
             candidate_count = max(1, min(int(getattr(req, "keyframe_candidate_count", 1) or 1), 2))
             candidate_records = []
             with tempfile.TemporaryDirectory() as tmpdir:
@@ -856,7 +1112,7 @@ def execute_image_generation_job(job_id: str, req: GenerateImageRequest) -> Dict
                     record.pop("path", None)
                     record["selected"] = record["index"] == selected["index"]
                 print(f"[keyframe] candidates={candidate_count} selected={selected['index']} sizes={[record['file_size_bytes'] for record in candidate_records]}", flush=True)
-                result_payload = {"ok": True, "status": "completed", "job_id": job_id, "project_id": req.project_id, "season_no": req.season_no, "episode_no": req.episode_no, "scene_order": req.scene_order, "engine": req.engine, "slot": SESSION_SLOT, "file_size_bytes": file_size, "identity_mode": identity_mode, "identity_reference_used": reference_image is not None, "ip_adapter_error": IP_ADAPTER_ERROR, "stages_skipped": stage_errors, "keyframe_candidate_count": candidate_count, "keyframe_candidates": candidate_records, "selected_candidate_index": selected["index"], "telegram_file_id": tg_res["file_id"], "tg_file_id": tg_res["file_id"], "telegram_url": tg_res["telegram_url"], "image_url": tg_res["telegram_url"]}
+                result_payload = {"ok": True, "status": "completed", "job_id": job_id, "project_id": req.project_id, "season_no": req.season_no, "episode_no": req.episode_no, "scene_order": req.scene_order, "engine": req.engine, "slot": SESSION_SLOT, "file_size_bytes": file_size, "identity_mode": identity_mode, "identity_reference_used": reference_image is not None, "ip_adapter_ready": IP_ADAPTER_READY, "ip_adapter_used": IP_ADAPTER_USED, "ip_adapter_error": IP_ADAPTER_ERROR, "stages_skipped": stage_errors, "keyframe_candidate_count": candidate_count, "keyframe_candidates": candidate_records, "selected_candidate_index": selected["index"], "telegram_file_id": tg_res["file_id"], "tg_file_id": tg_res["file_id"], "telegram_url": tg_res["telegram_url"], "image_url": tg_res["telegram_url"]}
                 JOBS_STORE[job_id] = result_payload
                 notify_n8n_webhook(req.callback_url, result_payload)
                 return result_payload
@@ -868,7 +1124,8 @@ def execute_image_generation_job(job_id: str, req: GenerateImageRequest) -> Dict
             raise exc
 
 def execute_video_assembly_job(job_id: str, req: VideoAssemblyRequest) -> Dict[str, Any]:
-    global ANIMATION_DISABLED
+    global ANIM_IP_ADAPTER_USED
+    ANIM_IP_ADAPTER_USED = False
     JOBS_STORE[job_id] = {"job_id": job_id, "status": "processing"}
     stage_errors = []
     animation_status = "SKIPPED"
@@ -922,13 +1179,16 @@ def execute_video_assembly_job(job_id: str, req: VideoAssemblyRequest) -> Dict[s
                                 keyframe_image = Image.open(current_media).convert("RGB")
                                 if ensure_animatediff_ip_adapter(pipe):
                                     keyframe_conditioned = True
+                                    ANIM_IP_ADAPTER_USED = True
+                                else:
+                                    stage_errors.append({"stage": "branch_c_keyframe_conditioning", "error": ANIM_IP_ADAPTER_ERROR or "AnimateDiff IP-Adapter unavailable for keyframe conditioning"})
                         except Exception as condition_exc:
-                            stage_errors.append({"stage": "branch_c_keyframe_conditioning", "error": str(condition_exc)[:300]})
+                            stage_errors.append({"stage": "branch_c_keyframe_conditioning", "error": _exc_detail(condition_exc)})
                         collected = []
                         pass_index = 0
                         while len(collected) < needed_frames:
                             remaining = needed_frames - len(collected)
-                            frames_this = max(16, min(32, remaining))
+                            frames_this = max(16, min(ANIMATION_MAX_CHUNK_FRAMES, remaining))
                             anim_kwargs = dict(prompt=prompt, negative_prompt="bad quality, static, deformed, extra limbs", num_frames=frames_this, guidance_scale=1.0, num_inference_steps=4)
                             if keyframe_image is not None and keyframe_conditioned:
                                 anim_kwargs["ip_adapter_image"] = keyframe_image
@@ -945,14 +1205,15 @@ def execute_video_assembly_job(job_id: str, req: VideoAssemblyRequest) -> Dict[s
                     animation_status = "COMPLETED"
                 except Exception as anim_exc:
                     animation_status = "DEGRADED"
-                    stage_errors.append({"stage": "branch_c_animatediff", "error": str(anim_exc)[:500]})
-                    if "cuda" in str(anim_exc).lower() or "memory" in str(anim_exc).lower():
-                        ANIMATION_DISABLED = True
+                    detail = _exc_detail(anim_exc)
+                    stage_errors.append({"stage": "branch_c_animatediff", "error": detail})
+                    if "cuda" in detail.lower() or "memory" in detail.lower() or "vram" in detail.lower():
+                        reset_animation_runtime(f"animation recoverable failure: {detail}")
                 finally:
                     clear_vram(DEVICE_1)
             elif branch_c.get("enabled") and ANIMATION_DISABLED:
                 animation_status = "DEGRADED_DISABLED"
-                stage_errors.append({"stage": "branch_c_animatediff", "error": "animation worker disabled after prior CUDA failure"})
+                stage_errors.append({"stage": "branch_c_animatediff", "error": "animation disabled by operator env ANIMATION_DISABLED"})
             if lipsync_requested:
                 lipsync_base = current_media
                 if lipsync_base.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
@@ -1006,7 +1267,7 @@ def execute_video_assembly_job(job_id: str, req: VideoAssemblyRequest) -> Dict[s
             file_size = os.path.getsize(final_mp4)
             caption = f"GPU CLIP Project: {req.project_id} | S{req.season_no} Ep: {req.episode_no} | Scene: {req.scene_order}"
             tg_res = upload_media_to_telegram(final_mp4, caption, req.telegram_upload)
-            result_payload = {"ok": True, "status": "completed", "job_id": job_id, "project_id": req.project_id, "season_no": req.season_no, "episode_no": req.episode_no, "scene_order": req.scene_order, "slot": SESSION_SLOT, "file_size_bytes": file_size, "animation_status": animation_status, "keyframe_conditioned": keyframe_conditioned, "ip_adapter_error": ANIM_IP_ADAPTER_ERROR, "lipsync_requested": lipsync_requested, "lipsync_status": lipsync_status, "lipsync_engine": lipsync_engine, "lipsync_error": lipsync_error, "stages_skipped": stage_errors, "telegram_file_id": tg_res["file_id"], "tg_file_id": tg_res["file_id"], "telegram_url": tg_res["telegram_url"], "video_url": tg_res["telegram_url"]}
+            result_payload = {"ok": True, "status": "completed", "job_id": job_id, "project_id": req.project_id, "season_no": req.season_no, "episode_no": req.episode_no, "scene_order": req.scene_order, "slot": SESSION_SLOT, "file_size_bytes": file_size, "animation_status": animation_status, "keyframe_conditioned": keyframe_conditioned, "animatediff_ip_adapter_ready": ANIM_IP_ADAPTER_READY, "animatediff_ip_adapter_used": ANIM_IP_ADAPTER_USED, "ip_adapter_error": ANIM_IP_ADAPTER_ERROR, "animation_memory_error": ANIMATION_MEMORY_ERROR, "lipsync_requested": lipsync_requested, "lipsync_status": lipsync_status, "lipsync_engine": lipsync_engine, "lipsync_error": lipsync_error, "stages_skipped": stage_errors, "telegram_file_id": tg_res["file_id"], "tg_file_id": tg_res["file_id"], "telegram_url": tg_res["telegram_url"], "video_url": tg_res["telegram_url"]}
             JOBS_STORE[job_id] = result_payload
             notify_n8n_webhook(req.callback_url, result_payload)
             return result_payload
@@ -1293,7 +1554,7 @@ async def health():
         active_jobs = ACTIVE_JOBS
         idle_seconds = int(time.time() - LAST_ACTIVITY_TS)
         uptime_seconds = int(time.time() - STARTED_AT)
-    return {"ok": True, "slot": SESSION_SLOT, "tunnel_url": PUBLIC_TUNNEL_URL, "tunnel_registered": TUNNEL_REGISTERED, "tunnel_last_error": TUNNEL_LAST_ERROR, "animation_disabled": ANIMATION_DISABLED, "sdxl_prewarmed": "sdxl_lightning" in MODEL_CACHE, "animatediff_prewarmed": "animatediff" in MODEL_CACHE, "svara_loaded": "svara" in MODEL_CACHE, "ip_adapter_ready": IP_ADAPTER_READY, "ip_adapter_error": IP_ADAPTER_ERROR, "animatediff_ip_adapter_ready": ANIM_IP_ADAPTER_READY, "animatediff_ip_adapter_error": ANIM_IP_ADAPTER_ERROR, "prewarm_error": PREWARM_ERROR, "animation_prewarm_error": ANIMATION_PREWARM_ERROR, "model_paths": MODEL_PATHS, "gpu_count": torch.cuda.device_count() if torch.cuda.is_available() else 0, "active_jobs": active_jobs, "idle_seconds": idle_seconds, "uptime_seconds": uptime_seconds, "idle_shutdown_seconds": WORKER_IDLE_SHUTDOWN_SECONDS, "max_lifetime_seconds": WORKER_MAX_LIFETIME_SECONDS}
+    return {"ok": True, "slot": SESSION_SLOT, "tunnel_url": PUBLIC_TUNNEL_URL, "tunnel_registered": TUNNEL_REGISTERED, "tunnel_last_error": TUNNEL_LAST_ERROR, "animation_disabled": ANIMATION_DISABLED, "sdxl_prewarmed": "sdxl_lightning" in MODEL_CACHE, "animatediff_prewarmed": "animatediff" in MODEL_CACHE, "svara_loaded": "svara" in MODEL_CACHE, "sdxl_device": pipeline_runtime_device(MODEL_CACHE.get("sdxl_lightning")) or None, "animatediff_device": pipeline_runtime_device(MODEL_CACHE.get("animatediff")) or None, "ip_adapter_ready": IP_ADAPTER_READY, "ip_adapter_used": IP_ADAPTER_USED, "ip_adapter_error": IP_ADAPTER_ERROR, "animatediff_ip_adapter_ready": ANIM_IP_ADAPTER_READY, "animatediff_ip_adapter_used": ANIM_IP_ADAPTER_USED, "animatediff_ip_adapter_error": ANIM_IP_ADAPTER_ERROR, "animation_memory_error": ANIMATION_MEMORY_ERROR, "min_animation_free_vram_mb": MIN_ANIMATION_FREE_VRAM_MB, "musetalk_ready": MUSETALK_READY, "musetalk_script_path": MUSETALK_SCRIPT_PATH, "musetalk_error": MUSETALK_ERROR, "liveportrait_ready": LIVEPORTRAIT_READY, "liveportrait_script_path": LIVEPORTRAIT_SCRIPT_PATH, "liveportrait_error": LIVEPORTRAIT_ERROR, "prewarm_error": PREWARM_ERROR, "animation_prewarm_error": ANIMATION_PREWARM_ERROR, "model_paths": MODEL_PATHS, "gpu_count": torch.cuda.device_count() if torch.cuda.is_available() else 0, "active_jobs": active_jobs, "idle_seconds": idle_seconds, "uptime_seconds": uptime_seconds, "idle_shutdown_seconds": WORKER_IDLE_SHUTDOWN_SECONDS, "max_lifetime_seconds": WORKER_MAX_LIFETIME_SECONDS}
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request, exc):
