@@ -1138,18 +1138,23 @@ def decode_svara_snac_window(window, snac_model, device):
     return audio.detach().float().cpu().numpy().reshape(-1)
 
 def decode_svara_snac_tokens(generated_ids, snac_model, device):
-    codes = []
-    good = 0
     audio_token_limit = SVARA_TOKEN_BASE + (7 * 4096)
+    audio_tokens = []
     for raw_token in generated_ids:
         token_id = int(raw_token)
         if token_id < SVARA_TOKEN_BASE or token_id >= audio_token_limit:
             continue
-        code_id = token_id - SVARA_TOKEN_BASE - ((good % 7) * 4096)
-        if code_id <= 0 or code_id > 4096:
+        audio_tokens.append(token_id)
+    frame_count = len(audio_tokens) // 7
+    if frame_count <= 0:
+        return None
+    codes = []
+    for frame_index in range(frame_count):
+        frame = audio_tokens[frame_index * 7:(frame_index + 1) * 7]
+        band_codes = [frame[band] - SVARA_TOKEN_BASE - (band * 4096) for band in range(7)]
+        if any(code < 0 or code >= 4096 for code in band_codes):
             continue
-        codes.append(code_id)
-        good += 1
+        codes.extend(band_codes)
     if len(codes) < 28:
         return None
     chunks = []
@@ -1437,11 +1442,9 @@ async function pushKaggleKernel(
     datasetDataSources: [datasetSlug],
   };
 
-  const authorization = process.env.KAGGLE_API_TOKEN
-    ? `Bearer ${process.env.KAGGLE_API_TOKEN.trim()}`
-    : isKaggleApiToken(apiKey)
-      ? `Bearer ${apiKey.trim()}`
-      : `Basic ${Buffer.from(`${resolvedUsername}:${apiKey.trim()}`).toString('base64')}`;
+  const authorization = isKaggleApiToken(apiKey)
+    ? `Bearer ${apiKey.trim()}`
+    : `Basic ${Buffer.from(`${resolvedUsername}:${apiKey.trim()}`).toString('base64')}`;
   const res = await fetch('https://www.kaggle.com/api/v1/kernels/push', {
     method: 'POST',
     headers: {
@@ -1675,15 +1678,9 @@ export async function ensureKaggleWorkerForUser(userId: string, tenantId?: strin
 
   const primary = asRecord(routing.kaggle_primary);
   const username = String(primary.username || '').trim();
-  let apiKey = String(primary.api_key || '').trim();
+  const apiKey = String(primary.api_key || '').trim();
   if (!apiKey || (!username && !isKaggleApiToken(apiKey))) {
-    if (process.env.KAGGLE_API_TOKEN) {
-      apiKey = String(process.env.KAGGLE_API_TOKEN).trim();
-      username = '';
-    } else {
-      throw new AnimeError({ code: AnimeErrorCode.PROVIDER_UNAVAILABLE, message: 'Kaggle credentials are not configured.' });
-    }
-  }
+    throw new AnimeError({ code: AnimeErrorCode.PROVIDER_UNAVAILABLE, message: 'Kaggle credentials are not configured.' });
   }
 
   const sessionName = 'kaggle_story_engine';
