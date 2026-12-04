@@ -6,7 +6,7 @@
 
 ---
 
-## Batch 1 — P0 (Current)
+## Batch 1 — P0 (Complete)
 
 **Goal:** Make duration contract and A/V sync correct, execute real shot-level assembly, and stop camera choreography suppression.
 
@@ -53,11 +53,16 @@
 
 ---
 
-## Batch 3 — P2 (Final)
+## Batch 3 — P2 (Complete)
 
-- [ ] Photoreal checkpoint + real `KEYFRAME_CANDIDATES=3` scoring/selection (currently candidates=1, selected=0 no-op).
-- [ ] Planner `sfx_hints` emission + `AUDIO_AUTOFETCH_ENABLED=true` (SFX executed 0 at audit).
-- [ ] `vfx_engine.py` CUT/transition cap polish (currently CUT forced to dissolve; cap=4 in scene order).
+- [x] Configurable keyframe candidates: `KEYFRAME_CANDIDATE_COUNT` env, backend payload `3` when enabled, worker generates 1-3 candidates, scores sharpness/contrast/exposure/identity (`_score_keyframe_candidate`), optional CLIP (`KEYFRAME_CLIP_SCORING`), and returns real `keyframe_candidates[]` + `selected_candidate_index`.
+- [x] Photoreal routing: `REAL_HUMAN`/`LIVE_ACTION` use `REAL_HUMAN_SDXL_MODEL` with cached `get_photoreal_sdxl_pipeline`, 25-step/CFG 6 generation params, and safe `SDXL_LIGHTNING_FALLBACK` + `sdxl_routing_error` telemetry.
+- [x] WF-02 `sfx_hints`: planner emits 1-3 snake_case cues per scene, validator normalizes/derives non-empty scene + shot hints; `.env` enables `AUDIO_ANTI_REPEAT_ENABLED`, `AUDIO_AUTOFETCH_ENABLED`, `AUDIO_STARTER_PACK_ENABLED`.
+- [x] VFX: explicit `CUT` remains hard cut, explicit late `FADE`/`WIPE` survives the cap, `VFX_MAX_TRANSITIONS` defaults `full=8` / `safe=6`; 3 new tests.
+- [x] WF-03 sync hardening: default candidate count `2`; `Supabase: Fetch Episode Duration` error output wired to `Backend: Error Callback`; canonical exports `active=false`.
+- [x] Verification: worker `pytest` 65 passed; backend `npm run build` exit 0; embedded Python `py_compile` OK; `test:safe` 581/582 (sole failure is pre-existing Android `SceneDto.scene_state_json` contract gap); backend `/health=200`.
+- [x] Live n8n: WF-02 `qRUdhg1PNDK2wJk6` 33 nodes active=true; WF-03 `s4RGuFSDlevgD5nC` 56 nodes active=true; 0 node/param/connection diffs.
+- [x] Deployed image `anime-backend:ca5e8e1`; container recreated on `ec2-user_default` with `backend` alias; commits `ca5e8e1` (backend) and `e9b3147` (worker).
 
 ---
 

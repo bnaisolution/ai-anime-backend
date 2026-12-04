@@ -1,23 +1,23 @@
 # SYSTEM STATE LEDGER (Single Source of Truth)
 
 ## 2026-12-04 Current Snapshot
-- Batch 1 (P0) complete: duration contract + A/V sync, real shot-level assembly, camera_json choreography, Git hygiene. Tracker: `docs/VIMAX_UPGRADE_TRACKER.md`.
-- Batch 2 (P1) complete: GPU1 animation memory offload/preflight/reset, IP-Adapter identity telemetry + env enable, MuseTalk/LivePortrait pinned runtime bootstrap + health preflight.
-- Commits: `ai-backend` `2a6d845` (Batch 2), `1eaeb91` (Batch 1 docs), `c3264c5` (WF-03 payload), `78d9e9b` (merge), `9224371` (live fixes); `ai-cpu-worker` `a77f804` (shot assembly + camera zoom/pan).
-- Deployed image `anime-backend:2a6d845`; container `ai-backend` recreated on `ec2-user_default` with `backend` alias, `--env-file .env`, `127.0.0.1:3000`; backend `/health=200`; `ENABLE_SDXL_IP_ADAPTER=true` inside container.
-- WF-03 live `s4RGuFSDlevgD5nC`: active=1, 56 nodes, 0 param diffs vs repo; regular mode needs import -> `n8n publish:workflow --id=...` -> restart (not `--activeState=fromJson`).
-- CPU worker capability (unchanged): scene duration from `shot_manifest`; visual extended to voice (cap `MAX_SCENE_EXTENSION_SEC=60`); `-shortest` mux; reports `planned/actual/av_drift/shots_rendered`; per-shot segments when `shot_level_assembly`.
-- Batch 1 local synthetic proof (no Kaggle/render): 2 scenes x 3 shots -> `shots_rendered=6`; video `14.166667s`, audio `14.151s`, `av_drift=0.0157`, `PASS`; camera pan emitted; `pytest -q` 62 passed.
-- Batch 2 verification: embedded Python `py_compile` OK; `npm run build` exit 0; `npm run test:safe` 267/268 (sole failure is pre-existing `.env` `AI_TPM_BUDGET=120000`; low-TPM test passes 4/4 with `AI_TPM_BUDGET=6000`); no Kaggle push/render triggered.
-- S1E1 `6414c9e0-7413-490b-bf09-c7bb73f47a60` remains previous 70s master (`MIXED`, `qc_status=PENDING`); no new episode/batch/render created.
-- Kaggle GPU session unchanged; worker `/health` fields will populate only after the next approved Kaggle worker start.
+- Batches 1-3 complete; tracker `docs/VIMAX_UPGRADE_TRACKER.md` has evidence and commit hashes.
+- Batch 3 code: `ai-backend` `ca5e8e1`; `ai-cpu-worker` `e9b3147`; Batch 2 docs `0922016`, code `2a6d845`.
+- Deployed image `anime-backend:ca5e8e1`; container `ai-backend` on `ec2-user_default` with `backend` alias, `--env-file .env`, `127.0.0.1:3000`; `/health=200`.
+- Keyframe candidates: `KEYFRAME_CANDIDATE_COUNT=3`, scored 1-3 candidates, selected best; optional CLIP off by default.
+- Photoreal routing: `REAL_HUMAN`/`LIVE_ACTION` use `REAL_HUMAN_SDXL_MODEL` when set; safe lightning fallback + `sdxl_model_used`/`sdxl_routing_error` telemetry.
+- WF-02 `sfx_hints`: planner emits snake_case cues; validator derives non-empty scene + shot hints; audio flags enabled in `.env`.
+- VFX: explicit CUT stays hard cut, explicit FADE/WIPE survives cap; `VFX_MAX_TRANSITIONS` defaults full=8/safe=6.
+- Live n8n: WF-02 `qRUdhg1PNDK2wJk6` 33 nodes active=true; WF-03 `s4RGuFSDlevgD5nC` 56 nodes active=true; 0 param/connection diffs.
+- Verification: worker `pytest` 65 passed; backend build exit 0; embedded Python `py_compile` OK; `test:safe` 581/582 (only pre-existing Android `SceneDto.scene_state_json` contract gap).
+- S1E1 `6414c9e0-7413-490b-bf09-c7bb73f47a60` remains previous 70s master (`MIXED`, `qc_status=PENDING`); no new render triggered.
+- Kaggle GPU session unchanged; no Kaggle push or WF-03 render performed in this batch.
 
 ## Constraints
 - Never force push, print secrets, or modify unrelated dirty files/containers.
 - Never build Android/JVM locally; never inspect/modify AI Assistant or AI App Factory.
-- No new episode/batch/render without user approval; do not trigger Kaggle/WF-03 for config-only batches.
+- No new episode/batch/render without user approval; keep `/tmp` above 500MB.
 
 ## Pending / Next Steps
-1. With explicit approval, start one Kaggle worker and verify `/health`: `sdxl_device`, `animatediff_device`, `ip_adapter_used`, `animation_memory_error`, `musetalk_ready`, `liveportrait_ready`.
-2. Then run one real WF-03 render; verify 300s target, A/V drift, per-shot artifacts, and non-empty `ip_adapter_error` only on real failure.
-3. Batch 3 (P2): photoreal checkpoint + `KEYFRAME_CANDIDATES=3`, SFX autofetch, VFX CUT/transition cap polish.
+1. With explicit approval, start one Kaggle T4x2 worker and verify `/health` fields.
+2. Run one WF-03 S1E1 validation render; verify 300s target, A/V drift, shot artifacts, SFX, and photoreal routing telemetry.
