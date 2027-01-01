@@ -1,5 +1,14 @@
 # SYSTEM STATE LEDGER (Single Source of Truth)
 
+## 2027-01-01 Batch 1 Local Changes (Uncommitted)
+- Scope: local edits only in `ai-backend` and `ai-cpu-worker`; no commit, push, live n8n overwrite, DB migration, or Kaggle/GPU action.
+- WF-03 (56 nodes): Audio Selector now optionally POSTs `/v1/anime/internal/audio/fetch-on-miss` before CPU dispatch; best-effort, max 16 unique misses, HTTPS + license allowlist, fallback candidates rejected, `audio_fetch_summary` emitted. Uses the existing Code node; no node-count change.
+- WF-02 (33 nodes): Context/Parser now throw `EPISODE_DURATION_MISSING`; residual `|| 24` duration fallbacks removed.
+- CPU worker: removed MMS/VITS, `/v1/tts/supertonic`, and `DEV_TEST`; `/v1/tts/svara` requires `SVARA_ENGINE_MODE=FULL_LLM` and Hindi, else fail closed. Health reports `SVARA_ONLY`/`TTS_DISABLED_FAIL_CLOSED` and `tts_ready`.
+- Verification: backend build exit 0; backend `test:safe` with local test overrides `AI_TPM_BUDGET=6000 AUTH_INTERNAL_JWT_ENABLED=true ANIME_BYOD_ENABLED=false ANIME_BYOD_FIRST_ENABLED=false` -> 268/268 unit, 116/116 routes, 198/199 static (only pre-existing Android `SceneDto.scene_state_json`), total 582/583.
+- CPU `pytest`: 67 passed. Local `.env` production-like flags otherwise cause unrelated unit/route failures; tests were run with the overrides above.
+- Batch 2 live GPU/Kaggle work not started; requires explicit approval.
+
 ## 2026-12-05 Current Snapshot
 - Batches 1-3 complete; tracker `docs/VIMAX_UPGRADE_TRACKER.md` has evidence and commit hashes.
 - Batch 3 code: `ai-backend` `ca5e8e1`; `ai-cpu-worker` `e9b3147`; Batch 2 docs `0922016`, code `2a6d845`.

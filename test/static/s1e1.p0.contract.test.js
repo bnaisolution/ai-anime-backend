@@ -13,6 +13,7 @@ function node(workflowJson, name) { return workflowJson.nodes.find((item) => ite
 test('WF-02 requires the runtime contract and fails closed on strict gates', () => {
   const wf = workflow('storywf02.json');
   const normalize = node(wf, 'Normalize Input & Lock SAVE Mode');
+  const context = node(wf, 'Context Assembly & Prompt Constructor');
   const parser = node(wf, 'Stage 1 Parser & Stage 2 Prompt Builder');
   const validator = node(wf, 'Output Validator, Rule 37 & JSON Sanitizer');
   assert.match(normalize.parameters.jsCode, /RUNTIME_CONTRACT_MISSING/);
@@ -21,6 +22,13 @@ test('WF-02 requires the runtime contract and fails closed on strict gates', () 
     assert.match(parser.parameters.jsCode, new RegExp(code));
   }
   assert.doesNotMatch(normalize.parameters.jsCode, /episode_duration_min \|\| 24/);
+  for (const target of [context, parser]) {
+    assert.doesNotMatch(target.parameters.jsCode, /episode_duration_min \|\| 24/);
+    assert.doesNotMatch(target.parameters.jsCode, /Math\.max\(60,\s*Number\(ctx\.series_config\.episode_duration_min/);
+    assert.match(target.parameters.jsCode, /EPISODE_DURATION_MISSING/);
+  }
+  assert.match(context.parameters.jsCode, /const __targetMin = __targetMinRaw;/);
+  assert.match(parser.parameters.jsCode, /const __targetMin = __targetMinRaw;/);
   assert.match(validator.parameters.jsCode, /S1E1_STRICT_GATE_FAILED/);
   assert.match(validator.parameters.jsCode, /STAGE2_SCENE_ROUTER_FAILED/);
   assert.doesNotMatch(validator.parameters.jsCode, /rawScenes = \(stage1\.beats/);

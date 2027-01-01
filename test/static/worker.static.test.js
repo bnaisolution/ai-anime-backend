@@ -14,11 +14,11 @@ const requirements = fs.readFileSync(path.join(workerRoot, 'requirements.txt'), 
 test('worker exposes the FastAPI endpoints consumed by n8n workflows', () => {
   const endpoints = [
     '@app.post("/v1/tts/svara")',
-    '@app.post("/v1/tts/supertonic")',
     '@app.post("/v1/ffmpeg/render-episode")',
     '@app.get("/health")',
   ];
   for (const endpoint of endpoints) assert.equal(mainPy.includes(endpoint), true, `missing ${endpoint}`);
+  assert.equal(mainPy.includes('@app.post("/v1/tts/supertonic")'), false, 'legacy supertonic endpoint must be removed');
 });
 
 test('worker request schemas declare the contract fields', () => {
